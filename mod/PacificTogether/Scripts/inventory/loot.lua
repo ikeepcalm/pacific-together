@@ -268,15 +268,24 @@ local function applyState(e, s)
     -- guest's frame 2.3 s); the container is busy meanwhile, so the change scan does not send it half done
     local steps = {}
     local sliced = os.getenv("PT_MUTATE") ~= "noslice"
+    local stor = package.loaded.storage
+    if stor and stor.setApplying then stor.setApplying(true) end
     if body:sub(1, 1) == "@" or body:sub(1,1)=="!" then ids.applyLayout(c, body, sliced and steps or nil)
     else ids.apply(c, ids.decode(body), sliced and steps or nil) end
+    if stor and stor.setApplying then stor.setApplying(false) end
     local function finish()
+        if (e.kind == "I" or e.kind == "L") and stor and stor.setContainerBusy then stor.setContainerBusy(e.id, false) end
         if not alive(c) then return end
         if e.kind == "L" and flags ~= "-" then applyFlags(e.actor, tonumber(flags)) end
         e.last, e.n, e.rolled = stateOf(e), ids.numItems(c), flagsOf(e)
+        if (e.kind == "I" or e.kind == "L") and stor and stor.onLootApplied then
+            local curLay = e.last and e.last:match("^.;(.*)$") or body
+            pcall(stor.onLootApplied, e.id, curLay, e.get, e.kind)
+        end
     end
     if #steps == 0 then finish() return end
     e.busy = true
+    if (e.kind == "I" or e.kind == "L") and stor and stor.setContainerBusy then stor.setContainerBusy(e.id, true) end
     filling[#filling + 1] = { e = e, steps = steps, i = 1, finish = finish, before = e.n, t0 = os.clock() }
 end
 
@@ -312,9 +321,17 @@ local function carBoxes()
     return r
 end
 
+local partLockersCache, partLockersAt = nil, -100
+RegisterLoadMapPreHook(function() partLockersCache, partLockersAt = nil, -100 end)
 local function partLockers()
     if common.netMode()=="client" and not net.hostSupports("named-storage")then return {} end
     for _,pc in ipairs(net.guests())do if not net.peerSupports(pc,"named-storage")then return {} end end
+    local now = os.clock()
+    if partLockersCache and now - partLockersAt < 4.0 then
+        local okAll = true
+        for _, c in pairs(partLockersCache) do if not alive(c) then okAll = false; break end end
+        if okAll then return partLockersCache end
+    end
     local boxes={}
     for _,s in ipairs(FindAllOf("BP_GarageInstallation_Spawner_C") or {}) do
         if alive(s) and not s:GetFullName():find("/Engine/Transient",1,true) then
@@ -339,6 +356,7 @@ local function partLockers()
             end
         end
     end
+    partLockersCache, partLockersAt = boxes, now
     return boxes
 end
 local function register(id, kind, actor, invName)
@@ -1009,7 +1027,11 @@ local function scanChanges()
             local c = e.get()
             if alive(c) then e.box = c:GetAddress() end
             local r = alive(c) and flagsOf(e) or nil
-            if alive(c) then
+            local stor = package.loaded.storage
+            if (e.kind == "I" or (e.kind == "L" and r == e.rolled)) and stor and stor.owns and stor.owns(id) then
+                -- Managed by StorageSync v2 (50 ms slot-delta + rev + anti-dupe); skip legacy 500 ms full-snapshot broadcast
+                if e.box then dirty[e.box] = nil end
+            elseif alive(c) then
                 dirty[e.box] = nil
                 local num = ids.numItems(c)
                 local needFull = wasDirty or (e.box == menuBox) or e.last == nil or num ~= e.n or r ~= e.rolled or now >= (e.fullCheckAt or 0)
@@ -1038,8 +1060,9 @@ LoopInGameThreadWithDelay(100,function()
     if mode=='client'and (not fullAt or net.lifecycle()~='active')then return end
     if mode=='listen'and not next(readyFor) then return end
     if not next(dirty) and menuBox==nil then return end -- guest perf (loot.lua:988 in 2026-11-15 logs): nothing can match below
+    local stor = package.loaded.storage
     for id,e in pairs(ents)do
-        if (e.kind=='I'or e.kind=='L')and not e.busy and not e.pending and e.last then
+        if (e.kind=='I'or e.kind=='L')and not e.busy and not e.pending and e.last and not (stor and stor.owns and stor.owns(id)) then
             local c=e.get()
             if alive(c)and(dirty[c:GetAddress()]or menuShows(c))then
                 local state=stateOf(e)
@@ -1218,7 +1241,10 @@ LoopInGameThreadWithDelay(16, function()
     while os.clock() - t < BUDGET do
         local f = filling[1]
         if f then
+            local stor = package.loaded.storage
+            if stor and stor.setApplying then stor.setApplying(true) end
             local ok, err = pcall(f.steps[f.i])
+            if stor and stor.setApplying then stor.setApplying(false) end
             if not ok then log("PT|error loot fill %s %s", f.e.id, tostring(err)) end
             f.i = f.i + 1
             if f.i > #f.steps then
@@ -1548,4 +1574,39 @@ LoopInGameThreadWithDelay(500,function()
     end
     if wreckPos > #wreckIds then wreckIds = nil end
 end)
+-- StorageSync v2 coordination helpers: expose tracked container addresses, I: getters, menu state, baseline flag & e.last lockstep
+function M.trackedContainerAddrs()
+    local t = {}
+    for _, e in pairs(ents) do
+        if (e.kind == "I" or e.kind == "L") and e.box then t[e.box] = true end
+    end
+    return t
+end
+function M.iterNamedContainers()
+    local t = {}
+    for id, e in pairs(ents) do
+        if e.kind == "I" and e.get then t[id] = e.get end
+    end
+    return t
+end
+function M.iterAllContainers()
+    local t = {}
+    for id, e in pairs(ents) do
+        if (e.kind == "I" or e.kind == "L") and e.get then
+            local lay = e.last and e.last:match("^.;(.*)$") or nil
+            t[id] = { get = e.get, kind = e.kind, lay = lay }
+        end
+    end
+    return t
+end
+function M.isMenuBox(c) return alive(c) and menuShows(c) end
+function M.openMenuAddr() return menuBox end
+function M.isBaselineReady() return fullAt ~= nil end
+function M.syncFromStorage(id, layoutStr, numItems)
+    local e = ents[id]
+    if not (e and (e.kind == "I" or e.kind == "L")) then return end
+    local prefix = (e.last and e.last:match("^(.;)")) or (e.kind == "L" and (tostring(flagsOf(e)) .. ";")) or "-;"
+    e.last = prefix .. layoutStr
+    if numItems then e.n = numItems end
+end
 return M

@@ -308,7 +308,8 @@ function M.applyLayout(container, body, steps)
                     local placed = false
                     if stack.slot and stack.slot:IsValid() then placed = stack.slot:AddItem(inst) end
                     if not placed then
-                        local ok, sl = pcall(function() return L:EmplaceSlot(container, inst, { X = tonumber(x), Y = tonumber(y) }, r == "1", true) end)
+                        -- Prefer strict non-overlapping placement (bAllowOverlap=false) so concurrent edits never cause 404-52A unslotted red items!
+                        local ok, sl = pcall(function() return L:EmplaceSlot(container, inst, { X = tonumber(x), Y = tonumber(y) }, r == "1", false) end)
                         if ok and sl and sl:IsValid() then stack.slot, placed = sl, true end
                     end
                     if not placed then container:AddItem(inst, true) end

@@ -18,6 +18,12 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
   - Full Garage Station v3 sync: Battery Charger (`MID_ChargeBar`, sparks, lever pull), Matter Regenerator (`BP_Garage_PartIncubator_01` bidirectional container `PartsLocker.Incubator.1`, door, green god-rays, `RECORDING` light, and piano kicks), Matter Deconstructor (`BP_Garage_PartShredder` rate-matched visual dissolve and clean beam/particle/audio shutdown), real stretching-hose Gas Pump nozzles (`BP_Garage_GasPump` and `BP_Resource_GasPumpBase`) tracked on `hand_r` at 60 Hz, plus Car Repairer, Lucky Junk Heap, Auto-Store Vacuum, In/Out Box, and Transfer Tube.
 - **Native Tool Mirrors & Built-in Animations (`player/hands.lua`):**
   - Spawn real native `BP_Tool_Target_*_C` mirror actors on partners for animated tools (Scrapper T1/T2, Vacuum T1/T2, Impact Hammer T1/T2, Blowtorch T1/T2a) and drive their own built-in animations, timelines, Niagara VFX, and `AkComponent` audio (`SetStopWhenOwnerDestroyed(true)`).
+- **StorageSync v2.1 (`inventory/storage.lua`, `inventory/loot.lua`, `core/ids.lua`):**
+  - Slot-delta, conservation-of-mass synchronization across all shared containers (`I:` garage/trunks/racks/lockers/regenerator, `L:` zone lootables, and `U:` auto-discovered static/DLC containers) with live 50–100 ms updates while both players have the same container open.
+  - Per-slot author/revision conflict resolution, atomic intra-container move guard, Guest backpack reconciliation (`g.stor.fix` anti-dupe/anti-loss), physical 2×2/3×2 grid overflow return (`g.stor.grid` + `g.stor.ret`), and per-request `reqSeq` ACK cleanup (`g.stor.ack`) without RTT self-echo.
+  - Added automated 14-scenario Lua 5.4 simulation suite (`tools/tests/test-storage-v2.lua`) and co-op integration scenario (`scenarios/storagev2.lua`).
+- **Fast Zone-Gate Crossing Safeguard (`core/transition.lua`):**
+  - 3D swept-segment vs. `ExitVolume` AABB intersection (`segHitsAABB`) with cached gate list and Guest `g.trans.gate` fallback so high-speed crossings never miss the zone exit trigger.
 - **Weather, Storm, Lights & Anomalies v3 (`world/world.lua`, `world/world_lights.lua`, `anomalies/anommove.lua`, `anomalies/smhost.lua`):**
   - Weather preset sync with `LoadAsset`, 60 Hz storm wall interpolation, garage light switch (`BP_Garage_LightSwitch`) and guest Time-of-Day pause, plus 30 Hz binary UDP anomaly motion (`PTNative_EntityMotionStage`) with 60 Hz C++ interpolation.
 
@@ -34,6 +40,10 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ### Fixed
 
+- Both Rogue variants now use a continuous skinned body. The hood follows the neck and head, and the sleeves bend with the collarbones and arms to prevent visible gaps. Held tools follow the visible wrist. Update the co-op pak and Lua scripts together on both PCs.
+
+- **Storage & inventory reliability (`inventory/storage.lua`, `core/ids.lua`, `inventory/loot.lua`):**
+  - Fixed Guest's first container edit being swallowed due to unseeded `e.map`, prevented overlapping item dupes and UE4 `404-52A` errors (`EmplaceSlot` now passes `bAllowOverlap = false`), and eliminated 40–68 ms periodic hitches by caching `partLockers()` and throttling background seeding.
 - **Tools & character polish:**
   - Eliminated orphaned looping Niagara clouds and stuck looping audio (`NS_Vacuum_Suck`, `NS_ItemHarvester_Scrapper_Muzzle`, `sfx_tool_vacuum_lp`, `sfx_tool_scrapper_padlock_chain_lp`) by replacing fire-and-forget spawns with owned native tool components.
   - Isolated Host's `BP_MainCharacterManager` sprint/velocity state so a sprinting Guest no longer shakes the Host's held item.

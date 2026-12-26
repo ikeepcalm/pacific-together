@@ -13,6 +13,7 @@ local common = require("common")
 local safety = require("safety")
 local net = require("net")
 local tint = require("itemtint")
+local survivor = require("survivor")
 local itemlight = require("itemlight")
 local log = common.log
 
@@ -190,6 +191,12 @@ local function stopNativeTool(m, instant)
     local a = m.actor
     m.nativeActive = false
     pcall(function()
+        if m.nativeKind == "vac" and valid(LIGHT) then
+            for _, c in ipairs(a:K2_GetComponentsByClass(LIGHT)) do
+                c = c:get()
+                if valid(c) then pcall(function() c:SetVisibility(false, false) end) end
+            end
+        end
         if m.nativeKind == "heal" then
             a:TorchAnimEnd()
             if valid(a.HealerOuterFlame) then a.HealerOuterFlame:SetVisibility(false, false) end
@@ -223,6 +230,12 @@ local function startNativeTool(m, kind, pos)
     if not m.nativeActive then
         m.nativeActive = true
         pcall(function()
+            if m.nativeKind == "vac" and valid(LIGHT) then
+                for _, c in ipairs(a:K2_GetComponentsByClass(LIGHT)) do
+                    c = c:get()
+                    if valid(c) then pcall(function() c:SetVisibility(true, false) end) end
+                end
+            end
             if m.nativeKind == "heal" then
                 a:TorchAnimStart()
             else
@@ -254,6 +267,7 @@ end
 local function dropMirror(key)
     local m = mirrors[key]
     if not m then return end
+    if valid(m.char) then pcall(survivor.hold, m.char, nil) end
     if m.nativeTool and valid(m.actor) then
         stopNativeTool(m, true)
         mirrorActors[m.actor:GetAddress()] = nil
@@ -296,7 +310,7 @@ local GRIP = { Translation = { X = 31.4, Y = 24.4, Z = 47.0 }, Rotation = { X = 
 
 local function levelHold(char)
     local kml = UEHelpers.GetKismetMathLibrary()
-    local hand = char.Mesh:GetSocketTransform(FName("hand_r"), 0)
+    local hand = survivor.handMesh(char):GetSocketTransform(FName("hand_r"), 0)
     local f = char:GetActorForwardVector()
     local want = {
         Translation = hand.Translation,
@@ -319,8 +333,11 @@ local function parseFirstRel(partsStr)
     }
 end
 
+-- Target fallback 3rd-person half-extents (cm) if a tool has no _World twin mesh.
+local NATIVE_FALLBACK_HALF = { scrap = 61, scrap2 = 48, vac = 59, hammer = 60, heal = 37 }
+
 -- Spawn the REAL native BP_Tool_Target_*_C actor, neutralize gameplay/input/tick/collision, hide FP arms & helper meshes,
--- and align its main mesh onto char.Mesh's hand_r socket at exact native proportions & orientation.
+-- match its exact world-dropped size 1:1 against its _World StaticMesh bounds, and align horizontally forward on hand_r.
 local function spawnNativeTool(char, spec, partsStr, tintSpec)
     local cls = loadObj(spec.cls)
     if not cls then return nil end
@@ -337,7 +354,7 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
     end
     mirrorActors[a:GetAddress()] = true
 
-    local bestComp, bestR = nil, -1
+    local bestHalf = -1
     pcall(function()
         a:SetActorTickEnabled(false)
         a:SetActorEnableCollision(false)
@@ -369,7 +386,7 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
             end
         end
 
-        -- Hide engine debug cylinders / bboxTube / initial off-flames & cones; find main body mesh for grip alignment
+        -- Hide engine debug cylinders / bboxTube / initial off-flames & cones; measure main body mesh extent for 1:1 world scaling
         if valid(SMC) then
             for _, c in ipairs(a:K2_GetComponentsByClass(SMC)) do
                 c = c:get()
@@ -386,14 +403,22 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
                         pcall(function() c:SetVisibility(false, false) end)
                     elseif valid(sm) and c:IsVisible() then
                         tint.mesh(c, tintSpec)
-                        local r = sm:GetBounds().SphereRadius * c:K2_GetComponentScale().X
-                        if r > bestR then bestR, bestComp = r, c end
+                        local ext = sm:GetBounds().BoxExtent
+                        local sc = c:K2_GetComponentScale()
+                        local h = math.max(ext.X * math.abs(sc.X), ext.Y * math.abs(sc.Y), ext.Z * math.abs(sc.Z))
+                        if h > bestHalf then bestHalf = h end
                     end
                 end
             end
         end
 
-        -- Start all Niagara components cleanly off; tie AkComponent lifetime to actor destroy
+        -- Start all Niagara & Light components cleanly off (fixes Vacuum T2 red light staying on while idle!)
+        if valid(LIGHT) then
+            for _, c in ipairs(a:K2_GetComponentsByClass(LIGHT)) do
+                c = c:get()
+                if valid(c) then pcall(function() c:SetVisibility(false, false) end) end
+            end
+        end
         if valid(NIAGARA_C) then
             for _, c in ipairs(a:K2_GetComponentsByClass(NIAGARA_C)) do
                 c = c:get()
@@ -411,29 +436,44 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
         end
     end)
 
-    -- Compute exact attachment transform on hand_r so bestComp sits at the exact calibrated grip & scale
-    local kml = UEHelpers.GetKismetMathLibrary()
-    local firstRel = parseFirstRel(partsStr)
-    local base
-    if firstRel and valid(bestComp) then
-        local ok, rel = pcall(function()
-            local wantOnHand = kml:ComposeTransforms(firstRel, kml:InvertTransform(GRIP))
-            local mainRel = kml:MakeRelativeTransform(bestComp:K2_GetComponentToWorld(), a:GetTransform())
-            return kml:ComposeTransforms(kml:InvertTransform(mainRel), wantOnHand)
+    -- Match exact world-dropped tool size 1:1 using its _World StaticMesh BoxExtent!
+    local worldHalf = NATIVE_FALLBACK_HALF[spec.kind] or 50
+    local firstMesh = partsStr and partsStr:match("^([^;@]+)@")
+    local wPath = firstMesh and worldMesh(firstMesh)
+    local wsm = wPath and loadObj(wPath)
+    if valid(wsm) then
+        pcall(function()
+            local ext = wsm:GetBounds().BoxExtent
+            local h = math.max(ext.X, ext.Y, ext.Z)
+            if h > 1 then worldHalf = h end
         end)
-        if ok and rel then base = rel end
     end
-    if not base then base = levelHold(char) end
-    a:K2_AttachToComponent(char.Mesh, FName("hand_r"), 2, 2, 2, false)
+    -- Measure full spawned actor bounds (so multi-part tools like Scrapper/Breaker match the full _World mesh length)
+    local fpHalf = bestHalf
+    pcall(function()
+        local orig, ext = {}, {}
+        a:GetActorBounds(false, orig, ext)
+        if ext and ext.X then
+            local h = math.max(ext.X, ext.Y, ext.Z)
+            if h > 1 and h < 500 then fpHalf = h end
+        end
+    end)
+    local s = (fpHalf and fpHalf > 1) and math.max(0.20, math.min(1.15, worldHalf / fpHalf)) or 1.0
+    local base = levelHold(char)
+    base.Scale3D = { X = s, Y = s, Z = s }
+    a:K2_AttachToComponent(survivor.handMesh(char), FName("hand_r"), 2, 2, 2, false)
     a:K2_SetActorRelativeTransform(base, false, {}, true)
     return a, base
 end
 
 local function build(char, st, remote)
     local arch, size, on, kind, parts = st:match("^([^|]*)|(%d+)|(%d)|(%a+)|(.*)$")
-    local m = { state = st, tint = remote.tint, arch = arch, size = tonumber(size), on = on == "1", kind = kind, parts = {}, swingAt = nil }
+    local m = { char = char, state = st, tint = remote.tint, arch = arch, size = tonumber(size), on = on == "1", kind = kind, parts = {}, swingAt = nil }
     -- Gas pump nozzle (both Garage & Zone) is rendered via the REAL stretching-hose world nozzle actor in stations_fx.lua!
-    if arch and arch:find("Gas.*Handle") then return m end
+    if arch and arch:find("Gas.*Handle") then
+        pcall(survivor.hold, char, "one")
+        return m
+    end
 
     -- Animated tools (Scrapper, Vacuum, Breaker, Blowtorch): spawn the REAL native BP_Tool_Target_*_C actor!
     local spec = nativeToolSpec(arch)
@@ -446,6 +486,7 @@ local function build(char, st, remote)
             m.nativeTool = true
             m.nativeKind = spec.kind
             m.nativeActive = false
+            pcall(survivor.hold, char, (spec.kind == "heal") and "one" or "two")
             return m
         end
     end
@@ -462,11 +503,15 @@ local function build(char, st, remote)
                     a:K2_AttachToComponent(char.RootComponent, FName("None"), 2, 2, 2, false)
                     a:K2_SetActorRelativeLocation({ X = 45, Y = 0, Z = 0 }, false, {}, true)
                 else
-                    a:K2_AttachToComponent(char.Mesh, FName("hand_r"), 2, 2, 2, false)
+                    a:K2_AttachToComponent(survivor.handMesh(char), FName("hand_r"), 2, 2, 2, false)
                     if os.getenv("PT_MUTATE") ~= "nograsp" then
                         local kml = UEHelpers.GetKismetMathLibrary()
                         local rel = { Translation = { X = v[1], Y = v[2], Z = v[3] }, Rotation = { X = v[4], Y = v[5], Z = v[6], W = v[7] }, Scale3D = { X = v[8], Y = v[9], Z = v[10] } }
                         m.base = world and levelHold(char) or kml:ComposeTransforms(rel, kml:InvertTransform(GRIP))
+                        -- Blender flare in the native hand_r reference frame (cm).
+                        if world and world:find("/SM_Tool_Flare_01_World.",1,true) and survivor.handMesh(char):IsA(StaticFindObject("/Script/Engine.PoseableMeshComponent")) then
+                            m.base = {Translation={X=-12.446,Y=4.645,Z=6.13}, Rotation={X=-.0122,Y=-.1424,Z=.3292,W=.9334}}
+                        end
                         if world then m.base.Scale3D = { X = 1, Y = 1, Z = 1 } end
                         a:K2_SetActorRelativeTransform(m.base, false, {}, true)
                     end
@@ -506,6 +551,8 @@ local function build(char, st, remote)
         end
     end
     if remote.useAt and os.clock() - remote.useAt < SWING_S then m.swingAt = remote.useAt end
+    if m.size == 1 then pcall(survivor.hold, char, "two")
+    elseif valid(m.actor) then pcall(survivor.hold, char, "one") end
     return m
 end
 
@@ -632,8 +679,14 @@ local function follow(char, m, pid)
     local fx = pid and activeFX[pid]
     local now = os.clock()
 
-    -- Native BP_Tool_Target_* actor: tick its own native SpinMesh rotation (exact axis & ramp!) and watchdog cleanup
+    -- Native BP_Tool_Target_* actor: keep tool aimed cleanly forward from hand_r, tick native SpinMesh & watchdog cleanup
     if m.nativeTool and valid(m.actor) then
+        pcall(function()
+            local f = char:GetActorForwardVector()
+            local aim = char:GetBaseAimRotation()
+            local pitch = math.max(-30, math.min(35, aim.Pitch > 180 and (aim.Pitch - 360) or aim.Pitch))
+            m.actor:K2_SetActorRotation({ Pitch = pitch * 0.5, Yaw = math.deg(math.atan(f.Y, f.X)), Roll = 0 }, false)
+        end)
         if m.nativeKind == "scrap" or m.nativeKind == "scrap2" or m.nativeKind == "vac" then
             local sa = 0
             pcall(function() sa = m.actor.SpinAmount or 0 end)

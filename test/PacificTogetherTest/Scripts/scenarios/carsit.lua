@@ -47,6 +47,12 @@ return function(T)
     -- survivor.lua's seated legs: a thigh part hinged on the pelvis part, a shin part hinged on it; seated, the knee is level with
     -- the hip (thigh forward) and the standing leg parts are hidden
     local function seatLegs(c)
+        local skin=L.survivorParts(c).skin
+        if skin then
+            local hip, knee = skin:GetSocketLocation(FName("thigh_l")), skin:GetSocketLocation(FName("calf_l"))
+            if d3(hip, knee) < 35 then return "collapsed thigh" end
+            return string.format("%.0f|%s|%s", knee.Z - hip.Z, tostring(skin:IsVisible()), tostring(hip.Z - knee.Z > 20))
+        end
         local PMC = "ProceduralMeshComponent"
         for _, p in ipairs(FindAllOf(PMC) or {}) do
             local hip = p:IsValid() and p:GetOuter():GetAddress() == c:GetAddress() and p.AttachParent

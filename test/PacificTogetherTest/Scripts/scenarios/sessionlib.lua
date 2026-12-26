@@ -22,6 +22,10 @@ return function(T)
     -- the other player's body is the Rogue (survivor.lua): procedural mesh parts attached to the character's mesh bones
     function L.survivorParts(c)
         local r = {}
+        for _, p in ipairs(FindAllOf("PoseableMeshComponent") or {}) do
+            if p:IsValid() and p:GetOuter():GetAddress()==c:GetAddress() and p.SkeletalMesh:IsValid()
+                and p.SkeletalMesh:GetFullName():find("SK_Rogue",1,true) then r.skin=p end
+        end
         for _, p in ipairs(FindAllOf("ProceduralMeshComponent") or {}) do
             if p:IsValid() and p:GetOuter():GetAddress() == c:GetAddress() and p.AttachParent:GetAddress() == c.Mesh:GetAddress() then
                 r[p.AttachSocketName:ToString()] = p

@@ -1,11 +1,4 @@
--- pt4-model survivor: the other player's body is the Rogue (survivor.lua), on both sides. Fixture-less garage, the guest joins by itself.
---   other_has_parts      the other character has a survivor part attached to each of the 17 bones with geometry (torso merged into pelvis and spine_03), visible
---   other_mannequin_invisible  its own mesh keeps the game's invisible material (the parts are what is drawn)
---   other_variant        the host sees the guest's variant (green cloth), the guest the host's (no green)
---   own_has_no_parts     our own body has none
---   part_on_bone         the parts sit on their bones (hand_r, foot_l, head, spine_03): within 3 uu
---   part_follows_walk    both sides move 300 uu; the other's hand part moved more than 100 uu and is on its bone again within 4 uu
--- Run: tools/run-test.ps1 -Scenario survivor -Headless      Mutation nosurvivor: survivor.lua off, the parts checks FAIL.
+-- Two peers, native Rogue skin, pose alignment, variant and ownership.
 return function(T)
     local L = require("scenarios.sessionlib")(T)
     local BONES = { "pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head", "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l",
@@ -15,14 +8,16 @@ return function(T)
     local function worst(o, bones)
         local parts, w = L.survivorParts(o), 0
         for _, b in ipairs(bones) do
-            local p = parts[b]
+            local p = parts.skin
             if not p then return 1e9 end
-            w = math.max(w, d3(p:K2_GetComponentLocation(), o.Mesh:GetSocketLocation(FName(b))))
+            local diff = d3(p:GetSocketLocation(FName(b)), o.Mesh:GetSocketLocation(FName(b)))
+            if diff>3 and diff>w then T.log("PT|info survivor offset %s %.2f", b, diff) end
+            w = math.max(w,diff)
         end
         return w
     end
-    local ON = { "hand_r", "foot_l", "head", "spine_03" }
-    local function handPos() local v = L.survivorParts(other()).hand_r:K2_GetComponentLocation(); return { X = v.X, Y = v.Y, Z = v.Z } end
+    local ON = BONES
+    local function handPos() local v = L.survivorParts(other()).skin:GetSocketLocation(FName("hand_r")); return { X = v.X, Y = v.Y, Z = v.Z } end
     local steps = {}
     local function add(s) steps[#steps + 1] = s end
     -- AddMovementInput did not move either character in the garage: the host moves both characters 200 uu back and forth for 12 s
@@ -65,14 +60,14 @@ return function(T)
         local parts, n = L.survivorParts(o), 0
         for _, p in pairs(parts) do if p:IsVisible() and not p.bHiddenInGame then n = n + 1 end end
         T.log("PT|info survivor parts=%d mat=%s", n, L.material(o))
-        return n >= 17
+        return n == 1 and parts.skin and parts.skin:GetNumBones()==68 and parts.skin:GetNumMaterials()==6
     end })
     -- the host draws the guest's variant (green Cloth), the guest the host's (red-brown Cloth): a thigh section greener than red
     add({ check = r .. "_other_variant", timeout = 10, cond = function()
-        local p, green = L.survivorParts(other()).thigh_l, false
+        local p, green = L.survivorParts(other()).skin, false
         if not p then return false end
-        for i = 0, p:GetNumSections() - 1 do
-            local m = p:GetMaterial(i)
+        do
+            local m = p:GetMaterial(1)
             local c = m:IsValid() and m:K2_GetVectorParameterValue(FName("Color"))
             if c and c.G > c.R then green = true end
         end

@@ -220,7 +220,7 @@ end
 local function myPawn() local pc = localPC(); return pc and pc.Pawn:IsValid() and pc.Pawn or nil end
 -- M2 S4: the hello the shipping guest sends (session.lua); mod/protocol override it for refusal tests
 local function hello(mod, protocol)
-    local common = dofile("ue4ss/Mods/PacificTogether/Scripts/common.lua")
+    local common = dofile("ue4ss/Mods/PacificTogether/Scripts/core/common.lua")
     local game = StaticFindObject("/Script/EngineSettings.Default__GeneralProjectSettings").ProjectVersion:ToString()
     return string.format("PT|hello mod=%s protocol=%d game=%s build=%d", mod or common.MOD_VERSION, protocol or common.PROTOCOL_VERSION,
         game, PTNative_GameBuild and PTNative_GameBuild() or 0)

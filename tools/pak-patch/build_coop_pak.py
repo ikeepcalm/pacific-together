@@ -1043,6 +1043,20 @@ def main() -> None:
     stage_navigator_models(OUT_ROOT)
     cabin.animations(OUT_ROOT, door_patch.MODS_DIR.parent)
     menu_files = stage_menu_widgets(OUT_ROOT)
+    import shutil
+    players = ROOT / "tools/model/cooked"
+    for ext in (".uasset", ".uexp"):
+        rel = Path("PacificTogether/Players") / ("M_Rogue"+ext)
+        (OUT_ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(players / rel, OUT_ROOT / rel)
+        menu_files.add(rel)
+    for variant in ("Host", "Guest"):
+        for suffix in ("", "_Skeleton"):
+            for ext in (".uasset", ".uexp"):
+                rel = Path("PacificTogether/Players") / f"SK_Rogue{variant}{suffix}{ext}"
+                (OUT_ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(players / rel, OUT_ROOT / rel)
+                menu_files.add(rel)
 
     verify_all(dst_door, dst_car, dst_char)
     building_door_patch.verify_doors(dst_bldg_single, dst_bldg_double)

@@ -123,16 +123,114 @@ local function tell(what)
 end
 -- Copy the road checkpoint's lamps independently of travel and gameplay triggers.
 local CHECKPOINT = "/Game/Gameplay/LevelTransitions/BP_LevelTransition_EnterExit.BP_LevelTransition_EnterExit_C"
-local gateColors, gateObjects, gateHooked = {}, {}, false
+local gateColors, gateObjects, gateHooked, cachedGates = {}, {}, false, {}
 local lastLampPacket, lastLampAt = nil, -math.huge
+local fadeAt, prevCarPos, gateTriggeredAt, guestGateSentAt = -999, nil, {}, -999
 RegisterLoadMapPreHook(function()
-    gateColors, gateObjects, lastLampPacket, lastLampAt = {}, {}, nil, -math.huge
+    gateColors, gateObjects, cachedGates, lastLampPacket, lastLampAt = {}, {}, {}, nil, -math.huge
+    fadeAt, prevCarPos, gateTriggeredAt, guestGateSentAt = -999, nil, {}, -999
 end)
+
 local function lampState(gate)
     local material = gate["Gate Lock Mat"]
     if not valid(material) then return end
     local color = material:K2_GetVectorParameterValue(FName("Color"))
     return color.R > color.G and color.R > color.B and "0" or "1"
+end
+
+-- Check whether a 3D line segment (a -> b) intersects an axis-aligned box [-ex..ex, -ey..ey, -ez..ez] (slab test)
+local function segHitsAABB(ax, ay, az, bx, by, bz, ex, ey, ez)
+    local tmin, tmax = 0.0, 1.0
+    local function slab(a, b, e)
+        local d = b - a
+        if math.abs(d) < 1e-4 then return math.abs(a) <= e end
+        local t1, t2 = (-e - a) / d, (e - a) / d
+        if t1 > t2 then t1, t2 = t2, t1 end
+        if t1 > tmin then tmin = t1 end
+        if t2 < tmax then tmax = t2 end
+        return tmin <= tmax
+    end
+    return slab(ax, bx, ex) and slab(ay, by, ey) and slab(az, bz, ez)
+end
+
+-- Exact trigger-volume hit test using the gate's real ExitVolume BoxExtent in its local space (no false fires when parked nearby!)
+local function carCrossedGateVol(gate, prevPos, curPos)
+    local vol = nil
+    pcall(function()
+        if valid(gate.ExitVolume) then vol = gate.ExitVolume
+        elseif valid(gate.Box) then vol = gate.Box end
+    end)
+    local kml = UEHelpers.GetKismetMathLibrary()
+    if valid(vol) and valid(kml) then
+        local ok, hit = pcall(function()
+            local xf = vol:K2_GetComponentToWorld()
+            local ext = vol:GetScaledBoxExtent()
+            local pA = kml:InverseTransformLocation(xf, prevPos)
+            local pB = kml:InverseTransformLocation(xf, curPos)
+            return segHitsAABB(pA.X, pA.Y, pA.Z, pB.X, pB.Y, pB.Z, ext.X + 80, ext.Y + 80, ext.Z + 120)
+        end)
+        if ok then return hit end
+    end
+    local okG, gl = pcall(function() return gate:K2_GetActorLocation() end)
+    if not (okG and gl) then return false end
+    return segHitsAABB(prevPos.X - gl.X, prevPos.Y - gl.Y, prevPos.Z - gl.Z, curPos.X - gl.X, curPos.Y - gl.Y, curPos.Z - gl.Z, 320, 320, 350)
+end
+
+local function triggerOpenGate(gate, key, why)
+    local now = os.clock()
+    if now - fadeAt < 8 or now - (gateTriggeredAt[key] or -999) < 10 then return end
+    gateTriggeredAt[key] = now
+    common.defer(180, function()
+        if common.netMode() ~= "listen" or os.clock() - fadeAt < 8 or not valid(gate) then return end
+        if not (gate.ExitActive and lampState(gate) == "1") then return end
+        local ok = pcall(function() gate:CarEnteredExitVol_Event() end)
+        if not ok then pcall(function() gate:DoLevelTransition() end) end
+        log("PT|trans host gate-crossing safeguard (%s) key=%s", why, tostring(key))
+    end)
+end
+
+net.on("g.trans.gate", function(_, key)
+    if OFF or common.netMode() ~= "listen" or not key or key == "" then return end
+    if os.clock() - fadeAt < 8 then return end
+    local car = common.first("BP_PlayerCarNew_C")
+    if not valid(car) then return end
+    local cl = car:K2_GetActorLocation()
+    for _, gate in ipairs(cachedGates) do
+        if valid(gate) and gate.ExitActive and lampState(gate) == "1" and common.portalKey(gate) == key then
+            local okG, gl = pcall(function() return gate:K2_GetActorLocation() end)
+            if okG and gl and math.abs(cl.Z - gl.Z) < 600 and ((cl.X - gl.X) ^ 2 + (cl.Y - gl.Y) ^ 2) < 1800 ^ 2 then
+                triggerOpenGate(gate, key, "guest-report")
+                return
+            end
+        end
+    end
+end)
+
+local function checkFastGateCrossing(mode)
+    if os.clock() - fadeAt < 8 or #cachedGates == 0 then prevCarPos = nil; return end
+    local car = common.first("BP_PlayerCarNew_C")
+    if not valid(car) then prevCarPos = nil; return end
+    local cl = car:K2_GetActorLocation()
+    local prev = prevCarPos or cl
+    prevCarPos = { X = cl.X, Y = cl.Y, Z = cl.Z }
+    -- Require actual vehicle motion (> 15 uu per 100 ms = 150 uu/s) and ignore teleports (> 6000 uu in 100 ms)
+    local d2Move = (cl.X - prev.X) ^ 2 + (cl.Y - prev.Y) ^ 2
+    if d2Move < 15 ^ 2 or d2Move > 6000 ^ 2 then return end
+    for _, gate in ipairs(cachedGates) do
+        if valid(gate) then
+            local key = common.portalKey(gate)
+            local isOpen = (mode == "listen") and (gate.ExitActive == true and lampState(gate) == "1")
+                or (mode == "client" and gateColors[key] == "1")
+            if isOpen and carCrossedGateVol(gate, prev, cl) then
+                if mode == "listen" then
+                    triggerOpenGate(gate, key, "host-sweep")
+                elseif os.clock() - guestGateSentAt > 3 then
+                    guestGateSentAt = os.clock()
+                    net.toHost("g.trans.gate", key)
+                end
+            end
+        end
+    end
 end
 local function hookGateLights()
     if gateHooked then return end
@@ -153,20 +251,25 @@ LoopInGameThreadWithDelay(1000, function()
     if mode ~= "listen" and mode ~= "client" then return end
     if mode == "listen" then hookGateLights() end
     if mode == "listen" and #net.guests() == 0 then return end
+    local found = {}
     for _, gate in ipairs(FindAllOf("BP_LevelTransition_EnterExit_C") or {}) do
-        if valid(gate) and valid(gate.SM_Barricade) then
-            local key = common.portalKey(gate)
-            if mode == "listen" then
-                gateColors[key] = lampState(gate) or gateColors[key]
-            elseif gateColors[key] ~= nil then
-                local previous = gateObjects[key]
-                if not previous or previous.addr ~= gate:GetAddress() or previous.open ~= gateColors[key] or lampState(gate) ~= gateColors[key] then
-                    local ok = pcall(function() gate:UpdateLightColor(gateColors[key] == "1") end)
-                    if ok then gateObjects[key] = { addr = gate:GetAddress(), open = gateColors[key] } end
+        if valid(gate) then
+            found[#found + 1] = gate
+            if valid(gate.SM_Barricade) then
+                local key = common.portalKey(gate)
+                if mode == "listen" then
+                    gateColors[key] = lampState(gate) or gateColors[key]
+                elseif gateColors[key] ~= nil then
+                    local previous = gateObjects[key]
+                    if not previous or previous.addr ~= gate:GetAddress() or previous.open ~= gateColors[key] or lampState(gate) ~= gateColors[key] then
+                        local ok = pcall(function() gate:UpdateLightColor(gateColors[key] == "1") end)
+                        if ok then gateObjects[key] = { addr = gate:GetAddress(), open = gateColors[key] } end
+                    end
                 end
             end
         end
     end
+    cachedGates = found
     if mode == "listen" and next(gateColors) then
         local rows = {}
         for key, open in pairs(gateColors) do rows[#rows + 1] = key .. "=" .. open end
@@ -180,8 +283,8 @@ LoopInGameThreadWithDelay(1000, function()
 end)
 
 local function hookAll()
-    hook("/Game/Gameplay/LevelTransitions/BP_LevelTransition_EnterExit.BP_LevelTransition_EnterExit_C:Fadeout__UpdateFunc", onFirst(function() tell("fade") end))
-    hook("/Game/Gameplay/LevelTransitions/BP_LevelTransition_ExitPortal.BP_LevelTransition_ExitPortal_C:Final Transition Fade In Timeline__UpdateFunc", onFirst(function() tell("fade") end))
+    hook("/Game/Gameplay/LevelTransitions/BP_LevelTransition_EnterExit.BP_LevelTransition_EnterExit_C:Fadeout__UpdateFunc", onFirst(function() fadeAt = os.clock(); tell("fade") end))
+    hook("/Game/Gameplay/LevelTransitions/BP_LevelTransition_ExitPortal.BP_LevelTransition_ExitPortal_C:Final Transition Fade In Timeline__UpdateFunc", onFirst(function() fadeAt = os.clock(); tell("fade") end))
     hook("/Game/Systems/Managers/BP_ProgressionManager.BP_ProgressionManager_C:Open Map UI", function()
         if OFF then return end
         if common.netMode() == "client" then
@@ -363,6 +466,7 @@ LoopInGameThreadWithDelay(100, function()
             end
         end
         hookAll()
+        if #net.guests() > 0 and not holdSince then pcall(checkFastGateCrossing, "listen") end
         if holdSince then
             local ls = screen()
             if ls then
@@ -384,6 +488,7 @@ LoopInGameThreadWithDelay(100, function()
     -- and the world stay); the same world without its driver is a dropped connection, a new world is a load
     local client = valid(w) and valid(w.NetDriver) and valid(w.NetDriver.ServerConnection)
     if client then clientWorld, hostMap = w:GetFullName(), mapName() end
+    if client and not phase then pcall(checkFastGateCrossing, "client") end
     if clientWorld and not client and valid(w) and w:GetFullName() == clientWorld and s and s.wanted() and mapName() ~= MENU then
         clientWorld = nil
         setPhase("load", "connection dropped")
@@ -413,4 +518,5 @@ function M.cancel()
     setPhase(nil, "cancelled")
 end
 function M.state() return { phase = phase, holding = holdSince ~= nil } end
+M._segHitsAABB = segHitsAABB
 return M
