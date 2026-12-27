@@ -364,6 +364,19 @@ local function broadcastBldg(d, excludePC, silent)
     end
 end
 
+-- Some streamed doors lose their OnLockOpened delegate after a
+-- snapshot. Finish only after WorkLock has reported zero resistance.
+function M.lockWorked(d)
+    if applyingBuilding or not live(d) or readDoorStates(d)<3 then return end
+    local key=bldgKeyOf(d)
+    if not key then return end
+    applyingBuilding=true
+    cleanUnlockDoor(d,true)
+    applyingBuilding=false
+    if safety.guest() then net.toHost("g.door.bi",key.."|u|")
+    else broadcastBldg(d,nil,false) end
+end
+
 -- Guest receives instant building door update from Host
 net.on("g.door.b", function(_, data)
     if not safety.guest() then return end
@@ -382,16 +395,22 @@ net.on("g.door.bi", function(pc, data)
     if not live(d) then return end
     local addr = d:GetAddress()
     local tgt = tonumber(tgtStr)
+    -- A swing request never proves a successful unlock, even if the
+    -- guest's locally generated door started in an unlocked state.
+    if leaf~="u" then
+        local st,other=readDoorStates(d)
+        if (leaf~="1" and leaf~="2") or not tgt or tgt<0 or tgt>2 or tgt%1~=0
+            or st>=3 or (leaf=="2" and (other<0 or other>=3)) then
+            broadcastBldg(d,nil,true)
+            return
+        end
+    end
     applyingBuilding = true
     if leaf == "u" then
-        cleanUnlockDoor(d, true)
+        if readDoorStates(d)>=3 then cleanUnlockDoor(d, true) end
         swingHold[addr] = os.clock() + 1.2
     elseif leaf == "1" then
         local curSt = select(1, readDoorStates(d))
-        if curSt >= 3 and tgt and tgt < 3 then
-            cleanUnlockDoor(d, true)
-            curSt = select(1, readDoorStates(d))
-        end
         if tgt and curSt ~= tgt then
             if (curSt == 0) ~= (tgt == 0) then
                 triggerDoorLeaf(d, false, tgt)
@@ -404,10 +423,6 @@ net.on("g.door.bi", function(pc, data)
         swingHold[addr] = os.clock() + 1.2
     elseif leaf == "2" then
         local _, curOst = readDoorStates(d)
-        if curOst >= 3 and tgt and tgt < 3 then
-            cleanUnlockDoor(d, true)
-            _, curOst = readDoorStates(d)
-        end
         if tgt and curOst ~= tgt then
             if (curOst == 0) ~= (tgt == 0) then
                 triggerDoorLeaf(d, true, tgt)
@@ -486,6 +501,14 @@ net.on("g.door.snap", function(_, data)
                 local d = findBldgDoor(key)
                 if d then applyBldgDoor(d, tonumber(stStr), tonumber(ostStr), true) end
             end
+        elseif kind=="L" then
+            local key,value=line:match("^L	([^	]+)	(%d+)$")
+            local d=key and findBldgDoor(key)
+            if live(d) and readDoorStates(d)>=3 and live(d.BP_LockedComponent) and (swingHold[d:GetAddress()] or 0)<=os.clock() then
+                local o={}
+                d.BP_LockedComponent:GetLockStrength(o)
+                if o.Strength~=tonumber(value) then d.BP_LockedComponent:SetLockStrength(tonumber(value)) end
+            end
         elseif kind == "F" then
             local key, opStr = line:match("^F\t([^\t]+)\t(%d+)$")
             if key then
@@ -559,7 +582,10 @@ local function hookBldgClass(cls, ev, leaf)
                     if not key then return end
                     swingHold[d:GetAddress()] = os.clock() + 1.6
                     if leaf == "u" then
-                        net.toHost("g.door.bi", key .. "|u|")
+                        common.defer(35,function()
+                            local cur=common.resolve(lease)
+                            if live(cur) and readDoorStates(cur)<3 then net.toHost("g.door.bi",key.."|u|") end
+                        end)
                     else
                         -- Wait 35 ms so Blueprint's CalcPlayerDotProduct sets Guest's EXACT target state (0, 1, or 2)!
                         common.defer(35, function()
@@ -570,6 +596,7 @@ local function hookBldgClass(cls, ev, leaf)
                             -- Note: when closing, CurrentState stays 1/2 until AnimTimeline finishes, while IsClosing == true!
                             local closing = false
                             pcall(function() closing = cur.IsClosing and true or false end)
+                            if st>=3 or tgt<0 or tgt>=3 then swingHold[cur:GetAddress()]=nil; return end
                             if closing then tgt = 0 end
                             net.toHost("g.door.bi", string.format("%s|%s|%d", key, leaf, tgt))
                         end)

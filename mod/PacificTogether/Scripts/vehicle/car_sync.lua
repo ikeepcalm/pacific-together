@@ -107,6 +107,7 @@ local function ensureCarBodiesHealthy(c)
                     pcall(function() part:InitializePhysicsConstraint() end)
                 end
             else
+                if car.isDoorClosingLocally and car.isDoorClosingLocally(slot) then return end
                 local root = valid(part.DefaultSceneRoot) and part.DefaultSceneRoot or part.RootComponent
                 if m:IsSimulatingPhysics(NONE) then m:SetSimulatePhysics(false) end
                 if valid(k) then pcall(function() k:BreakConstraint() end) end

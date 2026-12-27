@@ -197,8 +197,9 @@ local function stopNativeTool(m, instant)
     if not (m and m.nativeTool and valid(m.actor)) then return end
     local a = m.actor
     m.nativeActive = false
+    local isVacT2 = m.nativeKind == "vac" and valid(a.lightAnim)
     pcall(function()
-        if m.nativeKind == "vac" and valid(LIGHT) then
+        if m.nativeKind == "vac" and not isVacT2 and valid(LIGHT) then
             for _, c in ipairs(a:K2_GetComponentsByClass(LIGHT)) do
                 c = c:get()
                 if valid(c) then pcall(function() c:SetVisibility(false, false) end) end
@@ -211,10 +212,18 @@ local function stopNativeTool(m, instant)
             if valid(a.NS_Healer_Impact) then a.NS_Healer_Impact:Deactivate() end
         else
             a:SpinDownAnimStart(instant and true or false)
+            if isVacT2 and not instant then
+                -- Drive BP_Tool_Target_ItemHarvest_Vacuum_Light_T2's native smooth lightAnim + Timeline_0 fade-out!
+                if not a.lightAnim:IsReversing() then pcall(function() a:T2SpinDownStart() end) end
+            end
         end
     end)
     if instant then
         pcall(function()
+            if isVacT2 and valid(a.SpotLight) then
+                pcall(function() a.SpotLight:SetIntensityScale(0.0) end)
+                pcall(function() a.SpotLight:SetVisibility(false, false) end)
+            end
             if valid(NIAGARA_C) then
                 for _, c in ipairs(a:K2_GetComponentsByClass(NIAGARA_C)) do
                     c = c:get()
@@ -236,8 +245,9 @@ local function startNativeTool(m, kind, pos)
     local a = m.actor
     if not m.nativeActive then
         m.nativeActive = true
+        local isVacT2 = m.nativeKind == "vac" and valid(a.lightAnim)
         pcall(function()
-            if m.nativeKind == "vac" and valid(LIGHT) then
+            if m.nativeKind == "vac" and not isVacT2 and valid(LIGHT) then
                 for _, c in ipairs(a:K2_GetComponentsByClass(LIGHT)) do
                     c = c:get()
                     if valid(c) then pcall(function() c:SetVisibility(true, false) end) end
@@ -247,6 +257,11 @@ local function startNativeTool(m, kind, pos)
                 a:TorchAnimStart()
             else
                 a:SpinUpAnimStart()
+                if isVacT2 then
+                    -- Keep SpotLight visible & let native lightAnim + Timeline_0 smoothly fade intensity & core VFX!
+                    if valid(a.SpotLight) then pcall(function() a.SpotLight:SetVisibility(true, false) end) end
+                    if not a.lightAnim:IsPlaying() then pcall(function() a:T2SpinUpStart() end) end
+                end
             end
         end)
     end
@@ -434,19 +449,38 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
             end
         end
 
-        -- Start all Niagara & Light components cleanly off (fixes Vacuum T2 red light staying on while idle!)
+        -- Start Niagara & Light components cleanly off EXCEPT Vacuum T2's glowing fiery core (NS_Extractor2_core)
+        -- and its SpotLight (kept visible at IntensityScale=0.0 so native lightAnim fades smoothly in/out like 1st person!).
+        local isVacT2 = spec.kind == "vac" and valid(a.NS_Extractor2_core)
+        if isVacT2 and valid(a.BP_ToggleableLightComponent) then
+            pcall(function() a.BP_ToggleableLightComponent:SetComponentTickEnabled(false) end)
+        end
         if valid(LIGHT) then
             for _, c in ipairs(a:K2_GetComponentsByClass(LIGHT)) do
                 c = c:get()
-                if valid(c) then pcall(function() c:SetVisibility(false, false) end) end
+                if valid(c) then
+                    if isVacT2 and valid(a.SpotLight) and c:GetAddress() == a.SpotLight:GetAddress() then
+                        pcall(function() c:SetVisibility(true, false) end)
+                        pcall(function() c:SetIntensityScale(0.0) end)
+                    else
+                        pcall(function() c:SetVisibility(false, false) end)
+                    end
+                end
             end
         end
         if valid(NIAGARA_C) then
             for _, c in ipairs(a:K2_GetComponentsByClass(NIAGARA_C)) do
                 c = c:get()
                 if valid(c) then
-                    pcall(function() c:DeactivateImmediate() end)
-                    pcall(function() c:Deactivate() end)
+                    if isVacT2 and c:GetAddress() == a.NS_Extractor2_core:GetAddress() then
+                        -- Niagara's mesh renderers bake weapon FOV into both materials.
+                        -- Keep the native attachment as a pivot for world-space materials.
+                        c:SetHiddenInGame(true,false)
+                        c:Deactivate()
+                    else
+                        pcall(function() c:DeactivateImmediate() end)
+                        pcall(function() c:Deactivate() end)
+                    end
                 end
             end
         end
@@ -499,6 +533,92 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
     return a, base, body and {actor=a,mesh=body,scale=s,kind=spec.kind}
 end
 
+-- Native Anchor sphere visuals (from BP_HandManifestation_Anchor bytecode: exact 5 material slots + ambient Niagara + colored glow)
+local ANCHOR_MATS = {
+    [0] = { -- Stable (gold/amber)
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/M_Anchor_Stable_Body.M_Anchor_Stable_Body",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/M_Anchor_Stable_Glow.M_Anchor_Stable_Glow",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/M_Anchor_Stable_Body.M_Anchor_Stable_Body",
+        "/Game/BaseArt/MasterMaterials/M_Invisible_Masked.M_Invisible_Masked",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/M_Anchor_Stable_Glass.M_Anchor_Stable_Glass",
+    },
+    [1] = { -- Unstable (crimson/red)
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Unstable_Body.MI_Anchor_Unstable_Body",
+        "/Game/BaseArt/MasterMaterials/M_Invisible_Masked.M_Invisible_Masked",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Unstable_Body.MI_Anchor_Unstable_Body",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Glass_Unstable.MI_Anchor_Glass_Unstable",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Glass_Unstable.MI_Anchor_Glass_Unstable",
+    },
+    [2] = { -- Corrupted (purple/violet)
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Corrupt_Body.MI_Anchor_Corrupt_Body",
+        "/Game/BaseArt/MasterMaterials/M_Invisible_Masked.M_Invisible_Masked",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Corrupt_Body.MI_Anchor_Corrupt_Body",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Glass_Corrupt.MI_Anchor_Glass_Corrupt",
+        "/Game/Gameplay/Inventory/Items/Resources/Anchor/AnchorBlue/MI_Anchor_Glass_Corrupt.MI_Anchor_Glass_Corrupt",
+    },
+}
+local ANCHOR_VFX = {
+    [0] = "/Game/VFX/Gameplay/Items/Resources/Anchor/NS_Anchor_Ambient_Stable.NS_Anchor_Ambient_Stable",
+    [1] = "/Game/VFX/Gameplay/Items/Resources/Anchor/NS_Anchor_Ambient_Unstable.NS_Anchor_Ambient_Unstable",
+    [2] = "/Game/VFX/Gameplay/Items/Resources/Anchor/NS_Anchor_Ambient_Corrupt.NS_Anchor_Ambient_Corrupt",
+}
+local ANCHOR_LIGHT = {
+    [0] = { R = 1.0, G = 0.56, B = 0.10, A = 1.0 },
+    [1] = { R = 1.0, G = 0.14, B = 0.06, A = 1.0 },
+    [2] = { R = 0.85, G = 0.14, B = 1.0, A = 1.0 },
+}
+
+local function anchorInfo(arch)
+    if not (arch and arch:find("IA_Resource_Anchor_", 1, true)) then return nil end
+    local atype = arch:find("Corrupt", 1, true) and 2 or (arch:find("Unstable", 1, true) and 1 or 0)
+    local asize = arch:find("_S$", 1) and 0 or (arch:find("_L$", 1) and 2 or 1)
+    return atype, asize
+end
+
+local function styleAnchorMirror(char, m, atype, asize)
+    if not valid(m.actor) then return end
+    local smc = m.actor.StaticMeshComponent
+    if valid(smc) then
+        local mats = ANCHOR_MATS[atype] or ANCHOR_MATS[0]
+        for i = 1, #mats do
+            local mat = loadObj(mats[i])
+            if valid(mat) then pcall(function() smc:SetMaterial(i - 1, mat) end) end
+        end
+        pcall(function() smc:SetScalarParameterValueOnMaterials(FName("FPFOVBlend"), 0.0) end)
+    end
+    if valid(NIAGARA_C) then
+        local sys = loadObj(ANCHOR_VFX[atype] or ANCHOR_VFX[0])
+        if valid(sys) then
+            pcall(function()
+                local nc = m.actor:AddComponentByClass(NIAGARA_C, false, IDENT, false)
+                if valid(nc) then
+                    nc:K2_AttachToComponent(m.actor.RootComponent, FName("None"), 2, 2, 2, false)
+                    nc:SetAsset(sys, true)
+                    nc:SetVariableFloat(FName("FOV"), 0.0)
+                    nc:SetIntParameter(FName("User.ObjectCount"), asize == 2 and 8 or (asize == 1 and 2 or 1))
+                    nc:SetFloatParameter(FName("User.maxSize"), asize == 2 and 0.7 or (asize == 1 and 0.5 or 0.4))
+                    nc:SetFloatParameter(FName("User.sourceSize"), asize == 2 and 6.0 or (asize == 1 and 12.0 or 0.1))
+                    nc:Activate(true)
+                end
+            end)
+        end
+    end
+    if not valid(m.light) then
+        local la = spawn(char, "/Script/Engine.PointLight")
+        if valid(la) then
+            pcall(function()
+                local lc = la.LightComponent
+                lc:SetMobility(2)
+                lc:SetLightColor(ANCHOR_LIGHT[atype] or ANCHOR_LIGHT[0], true)
+                lc:SetIntensity(asize == 2 and 4500 or (asize == 1 and 3200 or 2200))
+                lc:SetAttenuationRadius(asize == 2 and 600 or (asize == 1 and 480 or 380))
+            end)
+            m.light = la
+            m.anchorLight = true
+        end
+    end
+end
+
 local function build(char, st, remote)
     local arch, size, on, kind, parts = st:match("^([^|]*)|(%d+)|(%d)|(%a+)|(.*)$")
     local m = { char = char, state = st, tint = remote.tint, arch = arch, size = tonumber(size), on = on == "1", kind = kind, parts = {} }
@@ -514,8 +634,35 @@ local function build(char, st, remote)
         local a, base, grip = spawnNativeTool(char, spec, parts, remote.tint)
         if valid(a) then
             m.actor = a
+            m.parts[1]=a
+            m.parts[1]=a
+            if arch=="IA_Tool_Target_Vacuum_T2" and valid(a.NS_Extractor2_core) then
+                local layers={
+                    {"Sphere_MidPoly","/Game/Gameplay/Inventory/Items/Car/Internal/LIMBox/MI_LimBox_Emissive_Red",3.1},
+                    {"Hemisphere","/Game/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting",5.2},
+                }
+                for index,v in ipairs(layers) do
+                    local mesh="/Game/VFX/Meshes/SM_FX_"..v[1]..".SM_FX_"..v[1]
+                    local src=loadObj(v[2].."."..v[2]:match("[^/]+$"))
+                    local fx=src and meshActor(char,mesh)
+                    if fx then
+                        m.parts[#m.parts+1]=fx
+                        local comp=fx.StaticMeshComponent
+                        fx:K2_AttachToComponent(a.NS_Extractor2_core,FName("None"),2,2,2,false)
+                        local r=v[3]/comp.StaticMesh:GetBounds().BoxExtent.X
+                        fx:SetActorRelativeScale3D({X=r,Y=index==1 and r*.68 or r,Z=index==1 and r*.74 or r})
+                        comp:SetTranslucentSortPriority(4)
+                        local mid=comp:CreateDynamicMaterialInstance(0,src,FName("None"))
+                        mid:SetScalarParameterValue(FName("FPFOVBlend"),0)
+                        if index==1 then
+                            m.vortex,m.ember=fx,mid
+                            mid:SetVectorParameterValue(FName("Color 1"),{R=1,G=.055,B=.006,A=1})
+                            mid:SetScalarParameterValue(FName("Final Brightness Scale 1"),65)
+                        end
+                    end
+                end
+            end
             m.base = base
-            m.parts[1] = a
             m.nativeTool = true
             m.nativeKind = spec.kind
             m.nativeActive = false
@@ -544,34 +691,48 @@ local function build(char, st, remote)
                     -- Carry across the body and keep the near face within arm reach.
                     local bounds=a.StaticMeshComponent.StaticMesh:GetBounds()
                     local o,e=bounds.Origin,bounds.BoxExtent
-                    local turn=e.X>e.Y
-                    local depth,width=math.min(e.X,e.Y),math.max(e.X,e.Y)
-                    local near=math.max(21,40-depth)
-                    if arch:find("Body_Door",1,true) then near=math.max(19,32-depth) end
-                    local z=math.max(-6,15-e.Z*.36)
-                    if arch:find("Body_Panel",1,true) then z=math.max(-2,18-e.Z*.35) end
-                    local half=math.sqrt(.5)
-                    a:K2_SetActorRelativeTransform({
-                        Rotation=turn and {X=0,Y=0,Z=half,W=half} or IDENT.Rotation,
-                        Translation={X=near+depth-(turn and -o.Y or o.X),Y=-(turn and o.X or o.Y),Z=z-o.Z},
-                        Scale3D=IDENT.Scale3D
-                    },false,{},true)
-                    local grip={x=near+math.min(depth,8),y=math.min(width-2,29),z=z+math.min(e.Z,18)}
-                    if arch:find("Body_Door",1,true) then
-                        -- Door bounds include the mirror. Hold the window sill with both hands inside the frame.
-                        grip.x=near+math.min(depth*.72,14)
-                        grip.y=math.min(width-4,24)
-                        grip.z=z+math.min(e.Z*.28,16)
-                    elseif arch:find("Body_Panel",1,true) then
-                        grip.x=near+math.min(depth*.55,5)
-                        grip.y=math.min(width-2,31)
-                        grip.z=z+e.Z-1
-                    elseif arch:find("Wheel",1,true) then
-                        grip.x,grip.y,grip.z,grip.side=near+depth*.85,width*.82,z+e.Z*.2,true
-                    elseif arch:find("Storage",1,true) then
-                        grip.x,grip.y,grip.z,grip.side=near+depth*.65,width*.88,z+e.Z*.25,true
+                    local atype, asize = anchorInfo(arch)
+                    if atype ~= nil then
+                        -- SM_Anchor_02 raw mesh is oversized with default WorldGridMaterial; scale to real world orb size & hug from sides!
+                        local sc = asize == 2 and 0.52 or (asize == 0 and 0.38 or 0.45)
+                        local rad = math.max(e.X, e.Y, e.Z) * sc
+                        local nearA = math.max(24, 34 - rad * 0.4)
+                        a:K2_SetActorRelativeTransform({
+                            Rotation = IDENT.Rotation,
+                            Translation = { X = nearA + rad - o.X * sc, Y = -o.Y * sc, Z = 10 - o.Z * sc },
+                            Scale3D = { X = sc, Y = sc, Z = sc },
+                        }, false, {}, true)
+                        m.carry = { x = nearA + rad * 0.85, y = math.min(rad * 0.92, 24), z = 10, side = true }
+                    else
+                        local turn=e.X>e.Y
+                        local depth,width=math.min(e.X,e.Y),math.max(e.X,e.Y)
+                        local near=math.max(21,40-depth)
+                        if arch:find("Body_Door",1,true) then near=math.max(19,32-depth) end
+                        local z=math.max(-6,15-e.Z*.36)
+                        if arch:find("Body_Panel",1,true) then z=math.max(-2,18-e.Z*.35) end
+                        local half=math.sqrt(.5)
+                        a:K2_SetActorRelativeTransform({
+                            Rotation=turn and {X=0,Y=0,Z=half,W=half} or IDENT.Rotation,
+                            Translation={X=near+depth-(turn and -o.Y or o.X),Y=-(turn and o.X or o.Y),Z=z-o.Z},
+                            Scale3D=IDENT.Scale3D
+                        },false,{},true)
+                        local grip={x=near+math.min(depth,8),y=math.min(width-2,29),z=z+math.min(e.Z,18)}
+                        if arch:find("Body_Door",1,true) then
+                            -- Door bounds include the mirror. Hold the window sill with both hands inside the frame.
+                            grip.x=near+math.min(depth*.72,14)
+                            grip.y=math.min(width-4,24)
+                            grip.z=z+math.min(e.Z*.28,16)
+                        elseif arch:find("Body_Panel",1,true) then
+                            grip.x=near+math.min(depth*.55,5)
+                            grip.y=math.min(width-2,31)
+                            grip.z=z+e.Z-1
+                        elseif arch:find("Wheel",1,true) then
+                            grip.x,grip.y,grip.z,grip.side=near+depth*.85,width*.82,z+e.Z*.2,true
+                        elseif arch:find("Storage",1,true) then
+                            grip.x,grip.y,grip.z,grip.side=near+depth*.65,width*.88,z+e.Z*.25,true
+                        end
+                        m.carry=grip
                     end
-                    m.carry=grip
                 else
                     a:K2_AttachToComponent(survivor.handMesh(char), FName("hand_r"), 2, 2, 2, false)
                     if os.getenv("PT_MUTATE") ~= "nograsp" then
@@ -596,6 +757,10 @@ local function build(char, st, remote)
     end
     m.actor = m.parts[1]
     if valid(m.actor) then
+        local atype, asize = anchorInfo(arch)
+        if atype ~= nil then
+            styleAnchorMirror(char, m, atype, asize)
+        end
         local c=m.actor.StaticMeshComponent
         if arch=="IA_Tool_Toggle_Flashlight_Camping" then
             -- Cooked slot order differs from glTF primitive order.
@@ -613,6 +778,7 @@ local function build(char, st, remote)
             -- Same material and slot as BP_WorldItem_Biolantern.
             local name="/Game/VFX/Gameplay/Items/Lights/BioLantern/M_BioBulb.M_BioBulb"
             local bulb=c:CreateDynamicMaterialInstance(4,loadObj(name),FName("PTBioBulb"))
+            m.bioBulb = bulb
             if valid(bulb) then bulb:SetScalarParameterValue(FName("light_on"),m.on and 1 or 0) end
         end
     end
@@ -635,6 +801,7 @@ local function build(char, st, remote)
                         lc:SetIntensity(80000); lc:SetAttenuationRadius(1350); lc:SetOuterConeAngle(36)
                     end
                 end
+                if bio then m.bioBaseIntensity = lc.Intensity or 100 end
                 m.light = a
             end
         end
@@ -874,27 +1041,71 @@ end,true)
 
 local function follow(char, m, pid)
     if valid(m.light) then
-        local head = char.Mesh:GetSocketLocation(FName("head"))
-        local emitter = m.arch=="IA_Tool_Toggle_Flashlight_Bio" and {X=0,Y=0,Z=40}
-            or m.arch=="IA_Tool_Toggle_Flashlight_Camping" and {X=37,Y=0,Z=.4}
-            or m.arch=="IA_Tool_Toggle_Flashlight" and {X=0,Y=0,Z=26}
-        local aim = char:GetBaseAimRotation()
-        local f = UEHelpers.GetKismetMathLibrary():GetForwardVector(aim)
-        local loc={ X = head.X + f.X * 30, Y = head.Y + f.Y * 30, Z = head.Z + f.Z * 30 }
-        if emitter and valid(m.actor) then loc=UEHelpers.GetKismetMathLibrary():TransformLocation(m.actor:GetTransform(),emitter) end
-        m.light:K2_SetActorLocationAndRotation(loc, aim, false, {}, true)
+        if m.anchorLight and valid(m.actor) then
+            m.light:K2_SetActorLocation(m.actor:K2_GetActorLocation(), false, {}, true)
+        else
+            local head = char.Mesh:GetSocketLocation(FName("head"))
+            local emitter = m.arch=="IA_Tool_Toggle_Flashlight_Bio" and {X=0,Y=0,Z=40}
+                or m.arch=="IA_Tool_Toggle_Flashlight_Camping" and {X=37,Y=0,Z=.4}
+                or m.arch=="IA_Tool_Toggle_Flashlight" and {X=0,Y=0,Z=26}
+            local aim = (survivor.aimOf and survivor.aimOf(char)) or char:GetBaseAimRotation()
+            local f = UEHelpers.GetKismetMathLibrary():GetForwardVector(aim)
+            local loc={ X = head.X + f.X * 30, Y = head.Y + f.Y * 30, Z = head.Z + f.Z * 30 }
+            if emitter and valid(m.actor) then loc=UEHelpers.GetKismetMathLibrary():TransformLocation(m.actor:GetTransform(),emitter) end
+            m.light:K2_SetActorLocationAndRotation(loc, aim, false, {}, true)
+        end
     end
     local fx = pid and activeFX[pid]
     if fx and fx.kind~=m.nativeKind then fx=nil end
     local now = os.clock()
+    -- BioLantern glow-rod cool-down fade: matches BP_Tool_Toggle_Biolantern's native 2.0 s `off` timeline (SetPlayRate(0.5))
+    -- instead of snapping `light_on` from 1 -> 0 instantaneously when the partner turns it off!
+    if m.bioFadeAt then
+        local u = math.max(0, 1 - (now - m.bioFadeAt) / 2.0)
+        local glow = u * u
+        if valid(m.bioBulb) then pcall(function() m.bioBulb:SetScalarParameterValue(FName("light_on"), glow) end) end
+        if valid(m.light) then
+            local lc = m.light.LightComponent
+            if valid(lc) then pcall(function() lc:SetIntensity((m.bioBaseIntensity or 100) * glow) end) end
+        end
+        if u <= 0 then
+            m.bioFadeAt = nil
+            if valid(m.light) then
+                mirrorActors[m.light:GetAddress()] = nil
+                pcall(function() m.light:K2_DestroyActor() end)
+                m.light = nil
+            end
+        end
+    end
 
     -- Native BP_Tool_Target_* actor: keep tool aimed cleanly forward from hand_r, tick native SpinMesh & watchdog cleanup
     if m.nativeTool and valid(m.actor) then
+        local dt = math.min(.1, now - (m.heatAt or now))
+        m.heatAt = now
+        if m.heat then
+            if valid(m.vortex) then
+                local spin=math.min(1,m.heat[2]/math.max(.001,m.actor.Timeline_0:GetTimelineLength()))
+                m.vortex:K2_AddActorLocalRotation({Pitch=dt*37,Yaw=dt*(75+45*spin),Roll=0},false,{},true)
+                if valid(m.ember) then
+                    m.ember:SetScalarParameterValue(FName("Final Brightness Scale 1"),65+65*spin+12*math.sin(now*8))
+                end
+            end
+            m.heatAt=now
+            for i,curve in ipairs({m.actor.lightAnim,m.actor.Timeline_0}) do
+                if valid(curve) then
+                    if curve:IsPlaying() then curve:Stop() end
+                    local t=curve:GetPlaybackPosition()
+                    local goal=math.min(curve:GetTimelineLength(),m.heat[i])
+                    if math.abs(goal-t)>.0001 then
+                        curve:SetPlaybackPosition(t+(goal-t)*(1-math.exp(-32*dt)),false,true)
+                    elseif goal~=t then curve:SetPlaybackPosition(goal,false,true) end
+                end
+            end
+        end
         if not m.gripped then pcall(function()
-            local f = char:GetActorForwardVector()
-            local aim = char:GetBaseAimRotation()
+            local aim = (survivor.aimOf and survivor.aimOf(char)) or char:GetBaseAimRotation()
             local pitch = math.max(-30, math.min(35, aim.Pitch > 180 and (aim.Pitch - 360) or aim.Pitch))
-            m.actor:K2_SetActorRotation({ Pitch = pitch * 0.5, Yaw = math.deg(math.atan(f.Y, f.X)), Roll = 0 }, false)
+            m.actor:K2_SetActorRotation({ Pitch = pitch * 0.5, Yaw = aim.Yaw, Roll = 0 }, false)
         end) end
         if m.nativeKind == "scrap" or m.nativeKind == "scrap2" or m.nativeKind == "vac" then
             local sa = 0
@@ -963,15 +1174,27 @@ local function update()
             else
                 if m and (m.state ~= remote.state or m.tint ~= remote.tint) then
                     local prevOn, prevArch = m.on, m.arch
-                    dropMirror(key); m = nil
-                    m = build(c, remote.state, remote); mirrors[key] = m
-                    if prevArch==m.arch and not prevOn and m.on and m.arch:find("IA_Tool_Throw_Flare",1,true) then
-                        local loc=valid(m.actor) and m.actor:K2_GetActorLocation() or c:K2_GetActorLocation()
-                        playSFXAt(c,"flare_sfx",loc)
-                        spawnVFXAt(c,"flare_vfx",loc)
-                    end
-                    if prevArch == m.arch and prevOn ~= m.on and (m.arch:find("Flashlight", 1, true) or m.arch:find("Lantern", 1, true)) then
-                        playSFXAt(c, m.on and "flash_on" or "flash_off", c:K2_GetActorLocation())
+                    local newArch, _, newOnS = remote.state:match("^([^|]+)|([^|]+)|([^|]+)|")
+                    local newOn = newOnS == "1"
+                    -- BioLantern toggle OFF: keep existing mirror & M_BioBulb so its rods cool down smoothly over 2.0 s!
+                    if prevArch=="IA_Tool_Target_Vacuum_T2" and newArch==prevArch and m.tint==remote.tint and valid(m.actor) then
+                        m.state,m.on=remote.state,newOn
+                    elseif prevArch == "IA_Tool_Toggle_Flashlight_Bio" and newArch == prevArch and m.tint == remote.tint and prevOn and not newOn and valid(m.actor) then
+                        m.state = remote.state
+                        m.on = false
+                        m.bioFadeAt = os.clock()
+                        playSFXAt(c, "flash_off", c:K2_GetActorLocation())
+                    else
+                        dropMirror(key); m = nil
+                        m = build(c, remote.state, remote); mirrors[key] = m
+                        if prevArch==m.arch and not prevOn and m.on and m.arch:find("IA_Tool_Throw_Flare",1,true) then
+                            local loc=valid(m.actor) and m.actor:K2_GetActorLocation() or c:K2_GetActorLocation()
+                            playSFXAt(c,"flare_sfx",loc)
+                            spawnVFXAt(c,"flare_vfx",loc)
+                        end
+                        if prevArch == m.arch and prevOn ~= m.on and (m.arch:find("Flashlight", 1, true) or m.arch:find("Lantern", 1, true)) then
+                            playSFXAt(c, m.on and "flash_on" or "flash_off", c:K2_GetActorLocation())
+                        end
                     end
                 elseif not m then
                     m = build(c, remote.state, remote); mirrors[key] = m
@@ -1000,7 +1223,14 @@ local function sampleMotion(now)
     held.nextPose=now+.032
     -- Sample actual speed, including aborted starts and coasting. The
     -- receiving Blueprint integrates the rotor locally at render rate.
-    if held.arch:find("ItemHarvest_Scrapper",1,true) or held.arch:find("ItemHarvest_Vacuum",1,true) then
+    if held.arch=="IA_Tool_Target_Vacuum_T2" and valid(h.lightAnim) and valid(h.Timeline_0) then
+        local state=string.format("%.3f|%.3f",h.lightAnim:GetPlaybackPosition(),h.Timeline_0:GetPlaybackPosition())
+        if state~=held.lastHeat or now>=(held.heatRefresh or 0) then
+            net.send("g.hands.heat",state)
+            held.lastHeat,held.heatRefresh=state,now+.5
+        end
+    end
+    if held.arch:find("ItemHarvest_Scrapper",1,true) or held.arch:find("Vacuum",1,true) then
         held.nextPose=now+.08
         local spin=math.floor(math.max(0,math.min(1,h.SpinAmount or 0))*255+.5)
         if spin~=(held.spin or 0) or (spin>0 and now-held.spinAt>.5) then
@@ -1041,6 +1271,16 @@ local function sampleMotion(now)
         held.moving=true
     end
 end
+
+-- Replay the source Blueprint curves, including a reversal halfway through
+-- a fade. Never fire gameplay events on the remote cosmetic actor.
+net.share("g.hands.heat",function(_,payload,from)
+    local m=mirrorForId(from)
+    if not (m and m.arch=="IA_Tool_Target_Vacuum_T2" and valid(m.actor)) then return end
+    local x,y=payload:match("^(%d+%.%d+)|(%d+%.%d+)$")
+    if not x then return end
+    m.heat={tonumber(x),tonumber(y)}
+end,true)
 
 net.share("g.hands.spin",function(_,payload,from)
     local arch,amount=payload:match("^([%w_]+)|(%d%d?%d?)$")

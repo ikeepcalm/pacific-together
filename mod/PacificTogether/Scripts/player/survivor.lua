@@ -772,7 +772,8 @@ local function holdTool(b)
     -- The BP origin includes the hidden first-person arms. Cancel the actual
     -- body component's offset and rotation, retaining the world-size multiplier.
     local localMesh=k:MakeRelativeTransform(g.mesh:K2_GetComponentToWorld(),g.actor:GetTransform())
-    local pitch=b.char:GetBaseAimRotation().Pitch
+    local aim = M.aimOf(b.char)
+    local pitch = aim.Pitch
     if pitch>180 then pitch=pitch-360 end
     local lateral=(g.kind=="scrap" or g.kind=="scrap2") and -19 or 0
     local rot=qmul(axisQ({1,0,0},math.max(-15,math.min(17,pitch*.5))),axisQ(up,90+lateral))
@@ -800,12 +801,93 @@ local function holdTool(b)
     return true
 end
 
+-- Real camera aim replication (fixes ALS +-70 deg Turn-in-Place yaw lag on remote players!):
+-- UE4 replicates ActorRotation.Yaw (feet/capsule) and RemoteViewPitch, NOT ControlRotation.Yaw.
+-- Broadcasting the player's real camera yaw & pitch lets the remote Rogue body, head, hands, and flashlight
+-- face the exact object/direction the player is looking at!
+local aimSync = { remote = {}, lastYaw = nil, lastPitch = nil, sentAt = 0, ids = {} }
+local function wrapDeg(a) return (a + 180) % 360 - 180 end
+do
+    local UEHelpers = require("UEHelpers")
+    local net = require("net")
+    local safety = require("safety")
+    RegisterLoadMapPreHook(function() aimSync.remote, aimSync.ids, aimSync.lastYaw, aimSync.lastPitch = {}, {}, nil, nil end)
+    net.share("g.surv.aim", function(_, payload, from)
+        local y, p = payload:match("^([%-%.%d]+)|([%-%.%d]+)$")
+        y, p = tonumber(y), tonumber(p)
+        if not (y and p) or math.abs(y) > 720 or math.abs(p) > 720 then return end
+        aimSync.remote[from] = { yaw = wrapDeg(y), pitch = wrapDeg(p), at = os.clock() }
+    end, true)
+    LoopInGameThreadWithDelay(50, function()
+        if not safety.active() then return end
+        pcall(function()
+            local pc = UEHelpers.GetPlayerController()
+            if not valid(pc) then return end
+            local r = pc:GetControlRotation()
+            local y, p = wrapDeg(r.Yaw), wrapDeg(r.Pitch)
+            local t = os.clock()
+            if not aimSync.lastYaw
+                or math.abs(wrapDeg(y - aimSync.lastYaw)) > 1.2
+                or math.abs(wrapDeg(p - aimSync.lastPitch)) > 1.5
+                or t - aimSync.sentAt > 1.2 then
+                aimSync.lastYaw, aimSync.lastPitch, aimSync.sentAt = y, p, t
+                net.send("g.surv.aim", string.format("%.1f|%.1f", y, p))
+            end
+        end)
+    end)
+    function M.aimOf(char)
+        if valid(char) then
+            local key = char:GetFullName()
+            local pid = aimSync.ids[key]
+            if not pid or pid < 0 then
+                pid = net.idOf(char)
+                aimSync.ids[key] = pid
+            end
+            local a = pid and aimSync.remote[pid]
+            if a and os.clock() - a.at < 4.0 then
+                return { Pitch = a.pitch, Yaw = a.yaw, Roll = 0 }
+            end
+        end
+        return valid(char) and char:GetBaseAimRotation() or { Pitch = 0, Yaw = 0, Roll = 0 }
+    end
+end
+
 updateSkin = function(b, now)
     local skin = b.skin
+    local dt = math.min(0.1, math.max(0.001, now - (b.last or now)))
     skin:CopyPoseFromSkeletalComponent(b.char.Mesh)
-    local step = (now - (b.last or now)) / SIT_TIME
+    local step = dt / SIT_TIME
     b.last = now
     b.sit = b.goal > b.sit and math.min(b.goal,b.sit+step) or math.max(b.goal,b.sit-step)
+    -- Smoothly align the Rogue mesh yaw with the player's real camera ControlRotation.Yaw when on foot
+    -- (eliminates ALS's +-70 deg capsule lag while keeping seated bodies squarely aligned with the car seat!).
+    local aim = M.aimOf(b.char)
+    local charYaw = b.char:K2_GetActorRotation().Yaw
+    local deltaYaw = wrapDeg(aim.Yaw - charYaw)
+    local targetSkinYaw = (b.sit == 0 and not inCar(b.char)) and deltaYaw or 0
+    local alpha = 1 - math.exp(-15 * dt)
+    b.skinYawOffset = (b.skinYawOffset or 0) + wrapDeg(targetSkinYaw - (b.skinYawOffset or 0)) * alpha
+    if math.abs(b.skinYawOffset) > 0.05 or (b.appliedSkinYaw or 0) ~= 0 then
+        local sy = math.abs(b.skinYawOffset) > 0.05 and b.skinYawOffset or 0
+        b.appliedSkinYaw = sy
+        skin:K2_SetRelativeRotation({ Pitch = 0, Yaw = sy, Roll = 0 }, false, {}, true)
+    end
+    -- Subtle head look pitch (and seated head yaw) so partners visibly look up/down and glance sideways in the car.
+    local headPitch = math.max(-35, math.min(35, wrapDeg(aim.Pitch) * 0.6))
+    local headYaw = (b.sit > 0 or inCar(b.char)) and math.max(-55, math.min(55, deltaYaw)) or 0
+    b.headPitch = (b.headPitch or 0) + (headPitch - (b.headPitch or 0)) * alpha
+    b.headYaw = (b.headYaw or 0) + (headYaw - (b.headYaw or 0)) * alpha
+    if math.abs(b.headPitch) > 0.5 or math.abs(b.headYaw) > 0.5 then
+        local hName = FName("head")
+        local hRot = skin:GetBoneRotationByName(hName, 1) -- EBoneSpaces::ComponentSpace (1)
+        if hRot then
+            local qBase = kml():Conv_RotatorToTransform(hRot).Rotation
+            local qLook = qmul(axisQ(up, b.headYaw), axisQ({1, 0, 0}, b.headPitch))
+            local qFinal = qmul(qLook, qBase)
+            local rFinal = kml():Quat_Rotator(qFinal)
+            skin:SetBoneRotationByName(hName, rFinal, 1)
+        end
+    end
     if b.sit > 0 then
         local u = b.sit*b.sit*(3-2*b.sit)
         for _,side in ipairs({"_l","_r"}) do

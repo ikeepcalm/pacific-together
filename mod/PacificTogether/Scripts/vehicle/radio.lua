@@ -174,7 +174,8 @@ local function finishPlay()
     local p = playing
     if not p then return end
     local mm = p.mm
-    local k = valid(mm) and curKey(mm)
+    if not valid(mm) then playing = nil; quiet(musicManager(), false); return end
+    local k = curKey(mm)
     -- the game picks it a moment after SkipTrack (0.2-0.4 s)
     if k ~= p.key and now() - p.at < (MUT == "noquietretry" and 4 or 1) then return end
     if k ~= p.key and p.tries < 20 and MUT ~= "noquietretry" and hasLibrary(mm) and not isCustom(p.key) then
@@ -237,6 +238,7 @@ local lastTrk          -- host: the track last sent
 local hostKey          -- guest: the host's latest track
 local hostFreq, lastFreq = 98.7, nil
 local missed = {}      -- guest: keys already reported missing
+local guestMapGraceUntil = 0 -- guest: suppress stale map-init diff intents right after map travel!
 
 local function oddFreq(f)
     local n = math.floor((tonumber(f) or 98.7) * 10 + 0.5)
@@ -547,7 +549,12 @@ net.on("g.radio.s", function(_, data)
     if not s then return end
     applyPairs(t, mm, cm)
     local s2 = radioState()
-    for _, k in ipairs({ "gs", "cr", "vol" }) do if t[k] then last[k] = s2[k] end end
+    if s2 then
+        for _, k in ipairs({ "gs", "cr", "vol" }) do
+            if t[k] or last[k] == nil then last[k] = s2[k] end
+        end
+    end
+    if guestMapGraceUntil > now() + 0.4 then guestMapGraceUntil = now() + 0.4 end
     if t.freq then
         local f = tonumber(t.freq)
         if f and f >= 88.0 and f <= 108.0 then
@@ -637,9 +644,23 @@ local function hookSkip()
 end
 
 RegisterLoadMapPostHook(function()
-    if mode() == "client" then resyncAt = now() + 6 else hbAt = -1; resyncAt = now() + 6 end
+    last = {}
+    if mode() == "client" then
+        guestMapGraceUntil = now() + 3.5
+        resyncAt = now() + 1.5
+    else
+        hbAt = -1
+        resyncAt = now() + 2.0
+    end
 end)
-RegisterLoadMapPreHook(function() holdSongFinished(nil, false) end)
+RegisterLoadMapPreHook(function()
+    -- Restore volume if muted mid-SkipTrack and clear per-map state so returning to Garage never sends stale gs=0/cr=0/vol=80!
+    quiet(musicManager(), false)
+    holdSongFinished(nil, false)
+    last, lastTrk, hostKey, playing = {}, nil, nil, nil
+    carrier, carrierText, savedVol = nil, nil, nil
+    actAt, followAt, holdUntil, openKey, restartNext = 0, 0, 0, nil, false
+end)
 
 -- The car radio's muffle: the game sets this global RTPC only when the radio part switches on, from the player's distance to
 -- the car (0 = in the car). The guest's copy took it while away from the car and kept the outside sound in its seat (playtest
@@ -689,10 +710,11 @@ local function tick()
         if not oke then log("PT|error radio exterior %s", tostring(ee)) end
         pcall(applyFreqWidgets, false)
         local d = {}
+        local inGrace = now() < guestMapGraceUntil
         for k, v in pairs(s) do
-            if last[k] == nil then last[k] = v elseif last[k] ~= v then d[k] = v; last[k] = v end
+            if last[k] == nil or inGrace then last[k] = v elseif last[k] ~= v then d[k] = v; last[k] = v end
         end
-        if next(d) and not playing then
+        if next(d) and not playing and not inGrace then
             net.toHost("g.radio.i", pack(d))
             log("PT|radio intent %s", pack(d):gsub("\t", ";"))
         end

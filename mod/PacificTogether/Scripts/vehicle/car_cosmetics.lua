@@ -109,32 +109,62 @@ return function(ctx)
         end
     end
 
-    -- Bind cosmetic constraints to Chassis on the client and keep them physical.
-    LoopInGameThreadWithDelay(1000, function()
+    local function bindCosmetic(part, car, entry, snapToConstraint)
+        local constraint, body = part[entry[2]], part[entry[3]]
+        if not (valid(constraint) and valid(body)) then return false end
+        pcall(function()
+            if snapToConstraint then
+                local zero = vec(0, 0, 0)
+                if body:IsSimulatingPhysics(NONE) then
+                    body:SetPhysicsLinearVelocity(zero, false, NONE)
+                    body:SetPhysicsAngularVelocityInDegrees(zero, false, NONE)
+                    body:SetSimulatePhysics(false)
+                end
+                body:K2_SetWorldLocationAndRotation(constraint:K2_GetComponentLocation(), part:K2_GetActorRotation(), false, {}, true)
+            end
+            constraint:SetConstrainedComponents(body, entry[4] and FName(entry[4]) or NONE, car.Chassis, NONE)
+            if not body:IsSimulatingPhysics(NONE) then body:SetSimulatePhysics(true) end
+        end)
+        return true
+    end
+
+    -- Bind cosmetic constraints to Chassis on the client (snapping fallen hanging mirror ornaments back to the mirror first!)
+    local cabinScanAt = 0
+    LoopInGameThreadWithDelay(250, function()
         local mode = common.netMode()
         if mode ~= "client" and mode ~= "listen" then return end
         ensureBobbleHook()
         local car = theCar(mode=="listen")
         if not car or not valid(car.Chassis) then return end
-        cabin(car)
+        local nowT = os.clock()
+        if nowT - cabinScanAt >= 1.0 then
+            cabinScanAt = nowT
+            cabin(car)
+        end
         if mode ~= "client" then return end
+        local carId = common.identity(car)
         for _, entry in ipairs({
-            { "BP_CarPart_Cosmetic_Bobble_Base_C", "PhysicsConstraint", "BobbleTop" },
-            { "BP_CarPart_Hanging_Base_C", "PhysicsConstraint_Tree", "HangingMesh" },
-            { "BP_CarPart_Cosmetic_Antenna_Base_C", "PhysicsConstraint_Antenae", "AntenaeDummyActor", "Chassis" },
+            { "BP_CarPart_Cosmetic_Bobble_Base_C", "PhysicsConstraint", "BobbleTop", nil, false },
+            { "BP_CarPart_Hanging_Base_C", "PhysicsConstraint_Tree", "HangingMesh", nil, true },
+            { "BP_CarPart_Cosmetic_Antenna_Base_C", "PhysicsConstraint_Antenae", "AntenaeDummyActor", "Chassis", false },
         }) do
             for _, part in ipairs(FindAllOf(entry[1]) or {}) do
                 if valid(part) and same(part:GetAttachParentActor(), car) then
                     local key = common.identity(part)
-                    if key and cosmeticBindings[key] ~= common.identity(car) then
-                        local constraint, body = part[entry[2]], part[entry[3]]
-                        if valid(constraint) and valid(body) then
-                            pcall(function()
-                                constraint:SetConstrainedComponents(body, entry[4] and FName(entry[4]) or NONE, car.Chassis, NONE)
-                                if not body:IsSimulatingPhysics(NONE) then body:SetSimulatePhysics(true) end
-                            end)
-                            cosmeticBindings[key] = common.identity(car)
-                        end
+                    local needBind = key and cosmeticBindings[key] ~= carId
+                    -- Self-heal mirror ornament if it ever detached/fell down toward the steering column or ignition key!
+                    if not needBind and entry[5] then
+                        pcall(function()
+                            local c, b = part[entry[2]], part[entry[3]]
+                            if valid(c) and valid(b) then
+                                local cl, bl = c:K2_GetComponentLocation(), b:K2_GetComponentLocation()
+                                local dx, dy, dz = cl.X - bl.X, cl.Y - bl.Y, cl.Z - bl.Z
+                                if dx * dx + dy * dy + dz * dz > 25 * 25 then needBind = true end
+                            end
+                        end)
+                    end
+                    if needBind and bindCosmetic(part, car, entry, entry[5]) then
+                        cosmeticBindings[key] = carId
                     end
                 end
             end

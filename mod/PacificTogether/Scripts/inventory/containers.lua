@@ -21,11 +21,13 @@ local function visualMod() return package.loaded.visual end
 local applying = false
 local hooked = {}
 local openedSent = {}
+local pendingWork = {}
 local lastContSnap, lastGuestCount, snapBurstUntil = "", 0, 0
 local sparkSysCache = nil
 
 RegisterLoadMapPreHook(function()
     openedSent = {}
+    pendingWork = {}
     lastContSnap, lastGuestCount, snapBurstUntil = "", 0, 0
 end)
 RegisterLoadMapPostHook(function()
@@ -57,6 +59,11 @@ end
 
 local function actorKey(a)
     if not live(a) then return nil end
+    -- Trunk lids and truck doors are separate template actors; several
+    -- can share one vehicle origin. Prefer loot's replicated part ID.
+    local loot=package.loaded.loot
+    local id=loot and loot.idOf and loot.idOf(a)
+    if id then return "R|"..id end
     local v = visualMod()
     if v and v.copyKey then
         local ck = v.copyKey(a)
@@ -74,8 +81,13 @@ end
 
 local function findActorByKey(key, classHint)
     if not key or key == "" then return nil end
-    local kind, rest = key:match("^([VMP])|(.+)$")
+    local kind, rest = key:match("^([VMPR])|(.+)$")
     if not kind then return nil end
+    if kind=="R" then
+        local loot=package.loaded.loot
+        if loot and loot.actorOf then return loot.actorOf(rest) end
+        return nil
+    end
     if kind == "V" then
         local v = visualMod()
         if common.netMode() == "client" and v and v.findCopy then
@@ -133,7 +145,8 @@ local function applyLockState(a, remStrength)
         if live(lc) then
             local cur = {}
             pcall(function() lc:GetLockStrength(cur) end)
-            local curS = tonumber(cur.Strength) or 0
+            local curS = tonumber(cur.Strength)
+            if not curS or curS<=remStrength then return end
             if remStrength <= 0 then
                 if curS > 0 then
                     pcall(function() lc:SetLockStrength(0) end)
@@ -158,7 +171,9 @@ net.on("g.lock.work", function(pc, data)
     local remStr, cls, key = data:match("^(%d+);([^;]+);(.+)$")
     if not (remStr and cls and key) then return end
     local a = findActorByKey(key, cls)
-    if a then applyLockState(a, tonumber(remStr) or 0) end
+    if not live(a) or a:GetClass():GetFName():ToString()~=cls then return end
+    if cls:find("BP_Door_",1,true) and tonumber(remStr)==0 then return end
+    applyLockState(a,tonumber(remStr))
     if common.netMode() == "listen" then
         for _, g in ipairs(net.guests()) do
             if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.lock.work", data) end
@@ -192,6 +207,15 @@ net.on("g.cont.open", function(pc, data)
     local empStr, silStr, key = data:match("^([01])|([01])|(.+)$")
     if not key then return end
     local a = findActorByKey(key, "BP_Lootable_Base_C")
+    if common.netMode()=="listen" then
+        if not live(a) then return end
+        local lc=getLockedComp(a)
+        if live(lc) then
+            local o={}
+            lc:GetLockStrength(o)
+            if (tonumber(o.Strength) or 1)>0 then return end
+        end
+    end
     if a then applyLootableOpen(a, empStr == "1", silStr == "1") end
     if common.netMode() == "listen" then
         for _, g in ipairs(net.guests()) do
@@ -248,38 +272,51 @@ local function broadcastLootable(a)
 end
 
 local function ensureHooks()
-    local workFn = "/Game/Gameplay/Inventory/GenericItemProperties/Components/BP_LockedComponent.BP_LockedComponent_C:WorkLock"
-    if not hooked[workFn] and StaticFindObject(workFn):IsValid() then
-        hooked[workFn] = true
-        pcall(RegisterHook, workFn, function(self)
-            if not safety.active() or applying then return end
-            local lc = self:get()
-            if not live(lc) then return end
-            local owner = lc:GetOwner()
-            if not live(owner) or isTransient(owner) then return end
-            local cls = owner:GetClass():GetFName():ToString()
-            if cls:find("BP_Door_", 1, true) then return end
-            local lease = common.lease(owner)
-            common.defer(40, function()
-                local curOwner = common.resolve(lease)
-                if not live(curOwner) then return end
-                local c = getLockedComp(curOwner)
-                local rem = 0
-                if live(c) then
-                    local o = {}
-                    pcall(function() c:GetLockStrength(o) end)
-                    rem = tonumber(o.Strength) or 0
-                end
-                local key = actorKey(curOwner)
-                if not key then return end
-                local payload = string.format("%d;%s;%s", rem, cls, key)
-                if common.netMode() == "listen" then
-                    if #net.guests() > 0 then net.toGuests("g.lock.work", payload) end
-                elseif safety.guest() then
-                    net.toHost("g.lock.work", payload)
-                end
-            end)
+    -- Tool impacts and direct electronic unlocks can both run on the
+    -- same frame. Read one final strength from the live component.
+    local function worked(self)
+        if not safety.active() or applying then return end
+        local lc = self:get()
+        if not live(lc) then return end
+        local owner = lc:GetOwner()
+        if not live(owner) or isTransient(owner) then return end
+        local cls = owner:GetClass():GetFName():ToString()
+        local building=cls:find("BP_Door_",1,true)
+        local lease = common.lease(owner)
+        if not lease or pendingWork[lease.key] then return end
+        pendingWork[lease.key]=true
+        common.defer(40, function()
+            pendingWork[lease.key]=nil
+            local curOwner = common.resolve(lease)
+            if not live(curOwner) then return end
+            local c = getLockedComp(curOwner)
+            if not live(c) then return end
+            local o={}
+            if not pcall(function() c:GetLockStrength(o) end) then return end
+            local rem=tonumber(o.Strength)
+            -- Door completion is sent by OnLockOpened. Never infer
+            -- completion from a missing component or failed read.
+            if not rem or rem<0 then return end
+            if building and rem==0 then
+                local doors=package.loaded.doors
+                if doors and doors.lockWorked then doors.lockWorked(curOwner) end
+                return
+            end
+            local key = actorKey(curOwner)
+            if not key then return end
+            local payload = string.format("%d;%s;%s", rem, cls, key)
+            if common.netMode() == "listen" then
+                if #net.guests() > 0 then net.toGuests("g.lock.work", payload) end
+            elseif safety.guest() then
+                net.toHost("g.lock.work", payload)
+            end
         end)
+    end
+    for _,name in ipairs({"WorkLock","OnUnlocked"}) do
+        local fn="/Game/Gameplay/Inventory/GenericItemProperties/Components/BP_LockedComponent.BP_LockedComponent_C:"..name
+        if not hooked[fn] and live(StaticFindObject(fn)) then
+            hooked[fn]=pcall(RegisterHook,fn,worked)
+        end
     end
 
     local openFn = "/Game/Gameplay/Resources/ItemContainers/BP_Lootable_Base.BP_Lootable_Base_C:SwitchToOpenedVisuals"

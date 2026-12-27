@@ -50,12 +50,26 @@ local function hosting() return mode() == "listen" and #net.guests() > 0 end
 
 -- host: what the ability code does is sent ---------------------------------------------------------------------------------
 
+local SCANNER_AB = "/Game/Gameplay/Inventory/Items/Car/Abilities/Abilities_ResourceScanner_01/AB_BPAbilityBaseTap_ResourceScanner.AB_BPAbilityBaseTap_ResourceScanner_C"
+local SCANNER_RING = "/Game/Gameplay/Inventory/Items/Car/Abilities/Abilities_ResourceScanner_01/BP_Abilities_ResourceScanner_ScanningRing.BP_Abilities_ResourceScanner_ScanningRing_C"
+local lastDriverPressPC, lastDriverPressAt = nil, 0
+
 local recent = {}
 local function sendOnce(kind, data)
     local t = os.clock()
     if recent[data] and t - recent[data] < 0.1 then return end -- the Impact shield calls its base class's function too
     recent[data] = t
-    net.toGuests(kind, data)
+    -- If this ability was just triggered locally by the driving Guest (who already ran it on their own car!),
+    -- exclude them from VFX/scanner echo while still broadcasting to all other passengers!
+    local skipAddr = (lastDriverPressPC and t - lastDriverPressAt < 0.8 and valid(lastDriverPressPC))
+        and lastDriverPressPC:GetAddress() or nil
+    if skipAddr then
+        for _, g in ipairs(net.guests()) do
+            if valid(g) and g:GetAddress() ~= skipAddr then net.toGuest(g, kind, data) end
+        end
+    else
+        net.toGuests(kind, data)
+    end
     log("PT|up sent %s %s", kind, data:gsub("\t", " "))
 end
 
@@ -84,20 +98,30 @@ local function hookDirect(asset, cls, fn)
     end, function() end)
 end
 
+local function hookScanner()
+    return pcall(RegisterHook, SCANNER_AB .. ":OnActivated", function()
+        if not hosting() then return end
+        sendOnce("g.up.scan", "1")
+    end)
+end
+
 local pending = nil
 local function installHooks()
     if not pending then
-        pending = { { "provider", "DoAbilityStarted", "1" }, { "provider", "DoAbilityEnded", "0" } }
+        pending = { { "provider", "DoAbilityStarted", "1" }, { "provider", "DoAbilityEnded", "0" }, { "scanner", SCANNER_AB, "OnActivated" } }
         for _, d in ipairs(DIRECT) do for _, fn in ipairs(d[3]) do pending[#pending + 1] = { "direct", d[1], d[2], fn } end end
     end
     local left = {}
     for _, h in ipairs(pending) do
         -- only once the class is loaded: a RegisterHook on an unloaded part took ~240 ms and was retried every second while a
         -- guest was in, freezing both games every 1-2 s (local playtest 2026-10-22, PT|slow upgrades.lua)
-        local cls = h[1] == "provider" and PROV:sub(1, -2) or (h[2] .. "." .. h[2]:match("[^/]+$") .. "_C")
+        local cls = h[1] == "provider" and PROV:sub(1, -2)
+            or (h[1] == "scanner" and h[2] or (h[2] .. "." .. h[2]:match("[^/]+$") .. "_C"))
         local ok = false
         if StaticFindObject(cls):IsValid() then
-            if h[1] == "provider" then ok = hookProvider(h[2], h[3]) else ok = hookDirect(h[2], h[3], h[4]) end
+            if h[1] == "provider" then ok = hookProvider(h[2], h[3])
+            elseif h[1] == "scanner" then ok = hookScanner()
+            else ok = hookDirect(h[2], h[3], h[4]) end
         end
         if not ok then
             left[#left + 1] = h
@@ -152,6 +176,25 @@ net.on("g.up.f", function(_, data)
     if not part then log("PT|up no part %s", tostring(cls)); return end
     local ok, err = pcall(function() part[fn](part) end)
     log("PT|up replay %s %s %s", cls, fn, ok and "ok" or tostring(err))
+end)
+
+-- Guest replays Resource Scanner sonar ring & 3D resource pings (exact mirror of AB_BPAbilityBaseTap_ResourceScanner:OnActivated!)
+net.on("g.up.scan", function()
+    if mode() ~= "client" then return end
+    local car = carCar()
+    if not valid(car) then return end
+    local ok, err = pcall(function()
+        local cls = StaticFindObject(SCANNER_RING)
+        if not valid(cls) then pcall(LoadAsset, SCANNER_RING); cls = StaticFindObject(SCANNER_RING) end
+        if not valid(cls) then error("missing scanning ring class") end
+        local ueh = require("UEHelpers")
+        local gs = ueh.GetGameplayStatics()
+        local world = ueh.GetWorld()
+        local xf = car:GetTransform()
+        local a = gs:BeginDeferredActorSpawnFromClass(world, cls, xf, 0, nil)
+        if valid(a) then gs:FinishSpawningActor(a, xf) end
+    end)
+    log("PT|up replay ResourceScanner %s", ok and "ok" or tostring(err))
 end)
 
 -- guest: sync 4-slot ability bar from host (g.up.slots) and forward seated ability presses to host (g.up.press)
@@ -685,7 +728,7 @@ end)
 -- Host executes ability slot press/release forwarded by a seated guest
 net.on("g.up.press", function(pc, data)
     if mode() ~= "listen" then return end
-    local slotStr, stateStr = data:match("^(%d+)|([01])$")
+    local slotStr, stateStr, localRan = data:match("^(%d+)|([01])|?([01]?)$")
     local slot = tonumber(slotStr)
     if not slot or slot < 0 or slot > 3 then return end
     local car = carCar()
@@ -695,11 +738,17 @@ net.on("g.up.press", function(pc, data)
     local ac = getAbilityContainer(cm)
     if not valid(ac) then return end
     local down = stateStr == "1"
+    if localRan == "1" then
+        lastDriverPressPC, lastDriverPressAt = pc, os.clock()
+    end
     pcall(function() ac:SetAbilityPressed(slot, down) end)
-    log("PT|up host applied guest ability slot=%d down=%s", slot, tostring(down))
+    log("PT|up host applied guest ability slot=%d down=%s driverLocal=%s", slot, tostring(down), tostring(localRan == "1"))
 end)
 
--- Guest: drop local ability execution (host owns physics & battery) and forward press/release to host when seated
+-- Guest: when driving (CarSync v3 owner / driver seat), run abilities NATIVELY on Guest's car so Shift Boost,
+-- Jump Jacks, Juke, Power Grip, Anti-Gravity, Shields & Resource Scanner apply real 0 ms physics + radar pings,
+-- AND forward g.up.press to Host for shared battery drain, damage immunity, and partner VFX!
+-- When riding passenger (not driving), suppress local execution and forward to Host.
 local dropHooked = false
 local function hookDrop()
     if dropHooked then return end
@@ -707,10 +756,13 @@ local function hookDrop()
         if mode() ~= "client" then return end
         local wasDown = pressed:get()
         local s = slot:get()
-        if wasDown then pressed:set(false) end
         local c = carMod()
+        local isDriver = c and ((c.ga and c.ga.mine) or (c.driverConfirmed and c.driverConfirmed())) or false
+        if not isDriver then
+            if wasDown then pressed:set(false) end
+        end
         if c and c.isRiding and c.isRiding() then
-            net.toHost("g.up.press", string.format("%d|%d", s, wasDown and 1 or 0))
+            net.toHost("g.up.press", string.format("%d|%d|%d", s, wasDown and 1 or 0, isDriver and 1 or 0))
         elseif wasDown then
             log("PT|up guest ability press %d dropped (not seated)", s)
         end
@@ -739,33 +791,8 @@ end)
 
 -- car quirks ------------------------------------------------------------------------------------------------------------
 -- Quirks are status effects on the host's car parts; their behaviours work the car manager (doors, lights, horn, wipers, radio,
--- engine, gearbox), and car.lua / carfeel.lua already carry those states to the guest. The interior light was missing: the
--- host's value is copied (g.up.i). The guest's own game must not roll quirks of its own: its quirk effects are removed.
-local intSent, intWant, intAt, intHostAt, lastGuests = nil, nil, 0, 0, 0
-net.on("g.up.i", function(_, data)
-    if mode() == "client" then intWant = data == "1" end
-end)
-local function interiorTick()
-    local cm = first("BP_CarManager_C")
-    if not cm then return end
-    if mode() == "listen" and #net.guests() > 0 then
-        local v = cm.CarTopLightOnOff and "1" or "0"
-        if #net.guests() > lastGuests or v ~= intSent or os.clock() - intHostAt > 3 then
-            if v ~= intSent then log("PT|up interior light sent %s", v) end
-            net.toGuests("g.up.i", v)
-            intSent, intHostAt = v, os.clock()
-        end
-        lastGuests = #net.guests()
-    elseif mode() == "client" and intWant ~= nil and cm.CarTopLightOnOff ~= intWant and os.clock() - intAt > 1 then
-        local car = carCar()
-        if car then
-            intAt = os.clock()
-            pcall(function() car:ToggleInteriorLight() end)
-            log("PT|up interior light %s", tostring(intWant))
-        end
-    end
-end
-
+-- engine, gearbox, dome light), and car.lua carries all of those states to the guest. The guest's own game must not roll quirks
+-- of its own: its quirk effects are removed.
 -- The quirk effects stations.lua mirrored from the host's list stay (the cure UI needs them); the guest's own rolls and every
 -- SE_FAF_DoQuirkBehavior (what runs a behaviour) are removed.
 local QUIRK_EFFECTS = { "SE_Quirk_MixAndMatch_C", "SE_FAF_DoQuirkBehavior_C" }
@@ -784,10 +811,6 @@ local function guestQuirkSweep()
         end
     end
 end
-LoopInGameThreadWithDelay(200, function()
-    local ok, err = pcall(interiorTick)
-    if not ok then log("PT|error up interior %s", tostring(err)) end
-end)
 LoopInGameThreadWithDelay(2000, function()
     if mode() ~= "client" then return end
     local ok, err = pcall(guestQuirkSweep)

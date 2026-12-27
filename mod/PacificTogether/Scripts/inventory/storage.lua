@@ -117,7 +117,8 @@ local function validSlotEntry(v)
     if type(v) ~= "string" or #v == 0 or #v > 4096 then return false end
     for stack in v:gmatch("[^+]+") do
         local spec, n = stack:match("^([^*]+)%*(%d+)$")
-        if not spec or not spec:match("^/Game/[%w_/%.-]+") then return false end
+        -- Accept both base /Game/... assets and DLC plugin mounts (e.g. /PDFeature_Fig/...); reject /Engine/ & traversal
+        if not spec or spec:find("..", 1, true) or spec:find("/Engine/", 1, true) or not spec:match("^/[%w_-]+/[%w_/%.-]+") then return false end
         local cnt = tonumber(n)
         if not cnt or cnt < 1 or cnt > 512 then return false end
     end
@@ -796,7 +797,17 @@ end)
 local function markAddrDirty(c)
     if applying or not alive(c) then return end
     local cid = byAddr[c:GetAddress()]
-    if cid then dirtyCids[cid] = true end
+    if not cid then
+        pcall(discoverAll)
+        cid = byAddr[c:GetAddress()]
+    end
+    if cid and M.owns(cid) then
+        dirtyCids[cid] = true
+    else
+        if cid then dirtyCids[cid] = true end
+        local loot = package.loaded.loot
+        if loot and loot.markContainerDirty then pcall(loot.markContainerDirty, c) end
+    end
 end
 
 local function ensureHooks()
@@ -810,6 +821,49 @@ local function ensureHooks()
             hooked[path] = true
             pcall(RegisterHook, path, function(self)
                 if safety.active() and not applying then markAddrDirty(self:get()) end
+            end)
+        end
+    end
+    -- Catch direct slot mutations (e.g. long-hold E on wall mounts via BFL_InventorySlotUtils:Pickup Item from Instance)
+    for _, path in ipairs({
+        "/Script/PenDriverInventory.ItemSlot:AddItem",
+        "/Script/PenDriverInventory.ItemSlot:RemoveItem",
+        "/Script/PenDriverInventory.ItemSlot:RemoveAllItems",
+    }) do
+        if not hooked[path] and StaticFindObject(path):IsValid() then
+            hooked[path] = true
+            pcall(RegisterHook, path, function(self)
+                if not (safety.active() and not applying) then return end
+                pcall(function()
+                    local s = self:get()
+                    if alive(s) then
+                        local c = s:GetContainer()
+                        if alive(c) then markAddrDirty(c) end
+                    end
+                end)
+            end)
+        end
+    end
+    -- Garage cosmetic wall mounts (BP_Garage_Cosmetic_FramedMount): hold-E dismount & quick mount sync immediately!
+    for _, fn in ipairs({ "OnItemDismounted", "OnItemMounted" }) do
+        local mpath = "/Game/Gameplay/Inventory/Items/Garage/Cosmetic/BP_Garage_Cosmetic_FramedMount.BP_Garage_Cosmetic_FramedMount_C:" .. fn
+        if not hooked[mpath] and StaticFindObject(mpath):IsValid() then
+            hooked[mpath] = true
+            pcall(RegisterHook, mpath, function(self)
+                if not (safety.active() and not applying) then return end
+                local m = self:get()
+                local lease = alive(m) and common.lease(m) or nil
+                if not lease then return end
+                common.defer(20, function()
+                    if not (safety.active() and not applying) then return end
+                    local cur = common.resolve(lease)
+                    if not alive(cur) then return end
+                    pcall(function()
+                        local ext = cur.BP_ExternalContainerComp
+                        local c = alive(ext) and ext.Container or nil
+                        if alive(c) then markAddrDirty(c) end
+                    end)
+                end)
             end)
         end
     end

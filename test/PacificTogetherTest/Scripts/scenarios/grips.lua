@@ -66,6 +66,21 @@ return function(T)
     -- Consuming food can re-equip a previous hotbar slot after a delay.
     if sustained then samples={extra[1],extra[9],extra[3],extra[8],extra[11]} end
     if projectiles then samples={extra[1],extra[9],extra[10]} end
+    local function thermalInfo(a)
+        local core=a.NS_Extractor2_core
+        local b=a.BaseMesh
+        local relative=KML:MakeRelativeTransform(core:K2_GetComponentToWorld(),b:K2_GetComponentToWorld())
+        local v=relative.Translation
+        local origin=KML:MakeRelativeTransform(a:GetTransform(),b:K2_GetComponentToWorld()).Translation
+        log("PT|info thermal core %.2f %.2f %.2f scale %.2f pivot %.2f %.2f %.2f parent %s",v.X,v.Y,v.Z,relative.Scale3D.X,origin.X,origin.Y,origin.Z,core.AttachParent:GetFName():ToString())
+    end
+    local reverse=T.MUTATE=="thermalhost"
+    local thermal=T.MUTATE=="thermal" or reverse
+    if reverse then sendGuest,sendHost=sendHost,sendGuest end
+    if thermal then
+        samples={{"Vacuum_T2",nil,nil,"Vacuum/IA_Tool_Target_Vacuum_T2"}}
+        expanded=true
+    end
     local carry=T.MUTATE=="carry"
     if carry then
         expanded=true
@@ -143,6 +158,13 @@ return function(T)
                 local sample=samples[i]
                 if sample[1]=="food" then sample=foods[name]; if sample then samples[i]=sample end end
                 if sample and name:find(sample[1],1,true) then
+                    if thermal then
+                        local core=a.NS_Extractor2_core
+                        if not core:IsValid() or not core.bHiddenInGame then return false end
+                        thermalInfo(a)
+                        log("PT|info thermal visible %s",core.Asset:GetFullName())
+                        return core:IsActive() and core:IsVisible() and not core.bHiddenInGame and core.Asset:GetFName():ToString()=="NS_Extractor2_core_3P"
+                    end
                     if carry then
                         local bounds=c.StaticMesh:GetBounds()
                         local o,e=bounds.Origin,bounds.BoxExtent
@@ -235,7 +257,7 @@ return function(T)
         end
         for i,tool in ipairs(list) do
             local key="t.grip"..i
-            if T.ROLE=="host" then
+            if (T.ROLE=="host")~=reverse then
                 if lamp then
                     add({run=function()
                         if i==1 then hold("/Game/Gameplay/Inventory/Items/Tools/Flashlight/Camping/IA_Tool_Toggle_Flashlight_Camping.IA_Tool_Toggle_Flashlight_Camping") end
@@ -279,6 +301,18 @@ return function(T)
                         end})
                     end
                 end
+                if thermal then
+                    add({check="thermal_ready",timeout=24,cond=function() return has(key.."ready") end})
+                    add({run=function()
+                        local o={}
+                        L.own():GetActiveHandItem(false,o)
+                        local h=o["Hand Item"]
+                        thermalInfo(h)
+                        T.console("Shot showui")
+                        h.lightAnim:Stop()
+                        h.lightAnim:SetPlaybackPosition(h.lightAnim:GetTimelineLength()*.45,false,true)
+                    end})
+                end
                 add({check="grip_ack_"..i,timeout=42,cond=function() return has(key) end})
             else
                 add({check="grip_start_"..i,timeout=120,cond=function() return has(key) end})
@@ -288,6 +322,17 @@ return function(T)
                     pc:SetControlRotation(KML:FindLookAtRotation(pc.PlayerCameraManager:GetCameraLocation(),T.otherChar().Mesh:GetSocketLocation(FName("spine_02"))))
                 end})
                 add({wait=1})
+                if thermal then
+                    add({run=function() sendHost(key.."ready") end})
+                    add({check="thermal_curve",timeout=8,cond=function()
+                        for _,a in ipairs(FindAllOf("BP_Tool_Target_ItemHarvest_Vacuum_Light_T2_C") or {}) do
+                            if a:IsValid() and a:GetAttachParentActor():IsValid() then
+                                local curve=a.lightAnim
+                                if math.abs(curve:GetPlaybackPosition()/curve:GetTimelineLength()-.45)<.02 then return true end
+                            end
+                        end
+                    end})
+                end
                 if motion then
                     add({run=function()
                         maxGap,sawBall,ballGone=0,false,false
@@ -315,7 +360,21 @@ return function(T)
                     end})
                     add({run=function() tracked=nil end})
                 end
-                add({run=function() T.console("Shot showui"); sendHost(key) end})
+                if thermal then
+                    add({run=function() T.console("Shot showui") end})
+                    add({wait=1})
+                    add({run=function()
+                        local pc=T.localPC()
+                        local rot=pc:GetControlRotation()
+                        pc:SetControlRotation({Pitch=rot.Pitch-13,Yaw=rot.Yaw+18,Roll=0})
+                    end})
+                    add({wait=1})
+                    add({run=function() T.console("Shot showui") end})
+                    add({wait=1})
+                    add({run=function() sendHost(key) end})
+                else
+                    add({run=function() T.console("Shot showui"); sendHost(key) end})
+                end
             end
         end
     end
@@ -328,13 +387,13 @@ return function(T)
         add({ wait = 17 })
         add({run=function()
             local host=L.own()
-            local p=KML:TransformLocation(host:GetTransform(),{X=90,Y=190,Z=5})
+            local p=KML:TransformLocation(host:GetTransform(),thermal and {X=125,Y=120,Z=5} or {X=90,Y=190,Z=5})
             placeGuest(p.X,p.Y,p.Z)
         end})
         add({wait=6})
         tools(add)
-        add({run=function() hold(nil) end})
-        if lamp or motion or carry then return steps end
+        if not reverse then add({run=function() hold(nil) end}) end
+        if lamp or motion or carry or thermal then return steps end
         add({ run = function()
             local c = theCar()
             local w = KML:TransformLocation(c:GetTransform(), { X = 131, Y = -200, Z = 0 })
@@ -374,8 +433,9 @@ return function(T)
             return hidden and moved
         end})
     end
+    if reverse then add({wait=12}) end
     tools(add)
-    if lamp or motion or carry then return steps end
+    if lamp or motion or carry or thermal then return steps end
     add({ check = "guest_told_p1", timeout = 240, cond = function() return has("t.p1") end })
     add({ wait = 2 })
     add({ run = function() id = T.act_begin("door_press", {}) end })

@@ -7,7 +7,7 @@ local NOTAG = { TagName = FName("None") }
 local lease
 local function asset(p)
     if not p or p == "-" then return nil end
-    if #p > 1024 or not p:match("^/Game/[%w_/%.-]+$") then return nil end
+    if #p > 1024 or p:find("..", 1, true) or p:find("/Engine/", 1, true) or not p:match("^/[%w_-]+/[%w_/%.-]+$") then return nil end
     local o = StaticFindObject(p)
     if not o:IsValid() then pcall(LoadAsset,p);o=StaticFindObject(p) end
     return common.identity(o) and o or nil
@@ -46,7 +46,7 @@ function M.spec(it)
     return p and (":p"..p..":t"..t..":c"..d) or ""
 end
 local function palettePath(p,folder)
-    return p=='-' or (#p<=1024 and p:match('^/Game/BaseArt/Palettes/'..folder..'/[%w_/%.-]+_C$')~=nil)
+    return p=='-' or (#p<=1024 and not p:find('..',1,true) and not p:find('/Engine/',1,true) and p:match('^/[%w_-]+/[%w_/%.-]+_C$')~=nil)
 end
 function M.set(it,s)
     local p,t,d=s:match(":p([^:]+):t([01]):c([^:]+)")

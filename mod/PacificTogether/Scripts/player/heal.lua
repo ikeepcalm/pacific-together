@@ -92,23 +92,29 @@ net.target("g.heal.full", function(_, _, id)
     ov.post(ov.nameOf(id) .. " is already at full health", "info", "heal")
 end)
 
--- ARC Doc (the Doctor ARC's car ability, class AP_Tether_Basic): the game heals only the player who activates it (the host:
--- a seated guest is not natively in the car and gets no ability menu). While it is active, a guest seated in the car heals at
--- the ability's own rate (TUNE_TetherHealthPerSecond, 10 HP/s) and the host's batteries pay the ability's exchange rate
--- (TUNE_BatteryHealthScale, 0.4 battery per HP) for what the guest gained (owner's choice 2026-11-09).
---   g.doc     host -> guests  "<hp per s>" while active (every 0.5 s), "0" when it ends
---   g.doc.hp  guest -> host   HP the guest gained since its last report (about once a second)
+-- ARC Doc. Native activation covers the local user; the host shares
+-- the live ability rate with the other occupants. Each guest owns its HP.
 local DOC = "/Game/Gameplay/Abilities/AP_Tether_Basic.AP_Tether_Basic_C"
 local function seated(pc)
     local me = valid(pc) and pc.Pawn
     local car = valid(me) and me:GetAttachParentActor()
     return valid(car) and car:GetClass():GetFName():ToString() == "BP_PlayerCarNew_C"
 end
-local function docAbility() -- host: the ARC Doc ability while it is active, else nil
-    for _, p in ipairs(FindAllOf("BP_AbilityProviderComponent_C") or {}) do
-        if valid(p) and p.AbilityIsActive and valid(p.CachedAbilityClass) and p.CachedAbilityClass:GetFullName():find(DOC, 1, true) then
-            local a = FindFirstOf("AP_Tether_Basic_C")
-            if valid(a) then return a end
+local function docAbility()
+    -- Check live instances rather than the first provider or the
+    -- ability slot descriptors (which can also be structs).
+    local fallback
+    for _,a in ipairs(FindAllOf("AP_Tether_Basic_C") or {}) do
+        if valid(a) and a:GetClass():GetFullName():find(DOC,1,true) then
+            local ok,on=pcall(function() return a:IsActive() end)
+            if ok and on then return a end
+            if not ok then fallback=a end
+        end
+    end
+    if fallback then
+        for _,provider in ipairs(FindAllOf("BP_AbilityProviderComponent_C") or {}) do
+            if valid(provider) and provider.AbilityIsActive and valid(provider.CachedAbilityClass)
+                and provider.CachedAbilityClass:GetFullName():find(DOC,1,true) then return fallback end
         end
     end
 end
@@ -118,17 +124,25 @@ local function tuning(t)
     return ok and tonumber(v) or nil
 end
 
-local docSent, docScale, docAllowed, docAt = false, 0.4, 0, os.clock()
+local docSent, docScale, docAllowed, docAt = false, 0.4, {}, os.clock()
 LoopInGameThreadWithDelay(500, function()
     if common.netMode() ~= "listen" or not safety.active() or os.getenv("PT_MUTATE") == "nodocshare" then return end
     local a = docAbility()
     local hps = a and tuning(a.TUNE_TetherHealthPerSecond)
-    local dt = os.clock() - docAt
+    local dt = math.min(1,os.clock() - docAt)
     docAt = os.clock()
     if hps and hps > 0 then
         docScale = tuning(a.TUNE_BatteryHealthScale) or docScale
-        docAllowed = math.min(docAllowed + hps * dt * 1.5, hps * 5) -- the most a guest's reports may claim (lag, batching)
-        net.toGuests("g.doc", string.format("%.3f", hps))
+        for _,pc in ipairs(net.guests()) do
+            local id=pc:GetAddress()
+            local eligible=seated(pc)
+            if eligible then
+                local budget=docAllowed[id]
+                local left=budget and budget.untilAt>docAt and budget.left or 0
+                docAllowed[id]={left=math.min(left+hps*dt*1.5,hps*5),untilAt=docAt+3}
+            end
+            net.toGuest(pc,"g.doc",eligible and string.format("%.3f",hps) or "0")
+        end
         if not docSent then log("PT|heal doc on %.1f HP/s, battery %.2f per HP", hps, docScale) end
         docSent = true
     elseif docSent then
@@ -138,11 +152,13 @@ LoopInGameThreadWithDelay(500, function()
     end
 end)
 
-net.on("g.doc.hp", function(_, data)
-    if common.netMode() ~= "listen" then return end
-    local hp = math.min(tonumber(data) or 0, docAllowed)
-    if hp <= 0 then return end
-    docAllowed = docAllowed - hp
+net.on("g.doc.hp", function(pc, data)
+    if common.netMode() ~= "listen" or not valid(pc) then return end
+    local budget=docAllowed[pc:GetAddress()]
+    if not budget or budget.untilAt<os.clock() then return end
+    local hp=math.min(tonumber(data) or 0,budget.left)
+    if hp<=0 then return end
+    budget.left=budget.left-hp
     local cm = FindFirstOf("BP_CarManager_C")
     if not valid(cm) then return end
     local e, empty = {}, {}
@@ -168,12 +184,23 @@ LoopInGameThreadWithDelay(100, function()
     end
     if docRate <= 0 or os.clock() > docUntil then return end
     local pc = UEHelpers.GetPlayerController()
-    if not seated(pc) then return end
+    local car=package.loaded.car
+    if not seated(pc) and not (car and car.isRiding and car.isRiding()) then return end
+    if docAbility() then return end -- driver already receiving the native tick
     local m = FindFirstOf("BP_ResourceManager_C")
     local h = valid(m) and m.PlayerHealth
     if not valid(h) then return end
     local add = math.min(docRate * dt, h.Maximum - h.Current)
-    if add > 0 then h:Adjust(m, add); docGained = docGained + add end
+    if add > 0 then
+        local before=h.Current
+        h:Adjust(m,add)
+        docGained=docGained+math.max(0,math.min(add,h.Current-before))
+    end
+end)
+
+RegisterLoadMapPreHook(function()
+    docRate,docUntil,docGained,docReportAt,docTick=0,0,0,0,os.clock()
+    docSent,docAllowed,docAt=false,{},os.clock()
 end)
 
 return M

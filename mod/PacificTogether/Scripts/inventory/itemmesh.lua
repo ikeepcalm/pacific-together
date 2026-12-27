@@ -34,7 +34,7 @@ local function hasAltMeshes(it)
 end
 
 local function loadMesh(p)
-    if type(p) ~= "string" or #p > 512 or not p:match("^/Game/[%w_/%.-]+$") then return nil end
+    if type(p) ~= "string" or #p > 512 or p:find("..", 1, true) or p:find("/Engine/", 1, true) or not p:match("^/[%w_-]+/[%w_/%.-]+$") then return nil end
     local cached = meshCache[p]
     if valid(cached) then return cached end
     local o = StaticFindObject(p)
@@ -69,7 +69,7 @@ local function readActorMesh(actor)
     if not (ok and valid(sm)) then return nil end
     local p = sm:GetFullName():gsub("^%S+ ", "")
     -- Skip engine placeholders and IA_Tool_Food's uninitialized CDO placeholder before SyncLoadMesh finishes
-    if not p:match("^/Game/[%w_/%.-]+$") or p:find("SM_Tool_MedPack_01_World", 1, true) then return nil end
+    if p:find("..", 1, true) or p:find("/Engine/", 1, true) or not p:match("^/[%w_-]+/[%w_/%.-]+$") or p:find("SM_Tool_MedPack_01_World", 1, true) then return nil end
     return p
 end
 

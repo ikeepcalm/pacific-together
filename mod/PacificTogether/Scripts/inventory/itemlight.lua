@@ -59,6 +59,33 @@ function M.set(it, spec)
         actor:SetActorTickEnabled(false) -- native flare ticks also dispatch gameplay damage and distractions
         if actor:GetClass():GetFName():ToString():find("Flare", 1, true) then actor:UpdateVFXandMatParams(false) end
     end
+    -- World BioLantern: smoothly cool down `light_on` over 2.0 s when turned off (matching BP_Tool_Toggle_Biolantern),
+    -- or restore `light_on = 1.0` when lit.
+    if actor:GetClass():GetFName():ToString():find("Biolantern", 1, true) then
+        pcall(function()
+            local bulb = actor.bulb
+            if not valid(bulb) and valid(actor.StaticMesh) then
+                local mat = asset("/Game/VFX/Gameplay/Items/Lights/BioLantern/M_BioBulb.M_BioBulb")
+                if valid(mat) then bulb = actor.StaticMesh:CreateDynamicMaterialInstance(4, mat, FName("PTWorldBioBulb")); actor.bulb = bulb end
+            end
+            if valid(bulb) then
+                if on == "1" then
+                    bulb:SetScalarParameterValue(FName("light_on"), 1.0)
+                else
+                    local bLease = common.lease(bulb)
+                    local t0 = os.clock()
+                    local function stepFade()
+                        local b = common.resolve(bLease)
+                        if not valid(b) then return end
+                        local u = math.max(0, 1 - (os.clock() - t0) / 2.0)
+                        pcall(function() b:SetScalarParameterValue(FName("light_on"), u * u) end)
+                        if u > 0 then common.defer(33, stepFade) end
+                    end
+                    common.defer(33, stepFade)
+                end
+            end
+        end)
+    end
     for _, name in ipairs({ "SM_bboxTube", "NS_Flare_sparksWorld", "NS_Flare_sparksWorldTrail", "NS_Flare_sparks" }) do
         local ok, component = pcall(function() return actor[name] end)
         if ok and valid(component) then

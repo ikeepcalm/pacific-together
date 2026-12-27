@@ -628,4 +628,30 @@ do
     print("PASS test 14: pipelined g.stor.ack clears only seq <= ackSeq, preserving later inFlight anti-dupe!")
 end
 
-print("ALL 14/14 STORAGE V2.1 CONSERVATION-OF-MASS + GATE TESTS PASSED!")
+-- TEST 15: DLC plugin mount paths (e.g. /PDFeature_Fig/...) accepted on Guest put; /Engine/ & traversal rejected
+do
+    local wire, peers = {}, {}
+    local host = spawnPeer("listen", "host", wire, peers)
+    local gA = spawnPeer("client", "guestA", wire, {})
+    peers[1] = gA.pc
+    local byAddr = { host = host, guestA = gA }
+    local hRec = host.addContainer("I:Inventory_Garage", 14001, {}, "I")
+    local aRec = gA.addContainer("I:Inventory_Garage", 14001, {}, "I")
+    host.tick2000(); gA.tick2000()
+    host.mod._test.markDirty("I:Inventory_Garage"); host.tick50()
+    gA.mod._test.markDirty("I:Inventory_Garage"); gA.tick50()
+
+    local dlcSpec = "/PDFeature_Fig/Gameplay/Inventory/Items/Cosmetics/IA_Fig_Charm*1"
+    aRec.slots["0.0.0"] = dlcSpec
+    gA.mod._test.markDirty("I:Inventory_Garage"); gA.tick50(); drainWire(wire, byAddr)
+    assert(hRec.slots["0.0.0"] == dlcSpec, "Host MUST accept DLC item placed by Guest!")
+    assert(aRec.slots["0.0.0"] == dlcSpec, "Guest container MUST retain placed DLC item!")
+
+    -- Security guard: /Engine/Transient and .. traversal must still be rejected by parseOps
+    local bad1 = host.mod._test.parseOps("+0.0.0=/Engine/Transient/Fake*1", "@")
+    local bad2 = host.mod._test.parseOps("+0.0.0=/Game/../Bad*1", "@")
+    assert(#bad1 == 0 and #bad2 == 0, "parseOps must reject /Engine/ and .. paths")
+    print("PASS test 15: DLC plugin paths (/PDFeature_Fig/...) accepted on Guest put; /Engine/ & traversal blocked!")
+end
+
+print("ALL 15/15 STORAGE V2.1 CONSERVATION-OF-MASS + GATE + DLC TESTS PASSED!")

@@ -975,7 +975,7 @@ local function hostDoor(name)
     end
 end
 net.on("g.vis.door", function(_, name)
-    if not M.enabled then return end
+    if not M.enabled or (package.loaded.doors and package.loaded.doors.enabled~=false) then return end
     local d = hostDoor(name)
     if d then
         d.Highlight:InteractPressed(nil)
@@ -999,7 +999,7 @@ net.on("g.vis.keypad", function(_, name)
     log("PT|visual guest pressed lock %s: %s", name, k and "pressed on the host" or "not on the host")
 end)
 net.on("g.vis.door2", function(_, data) -- the guest turned a double door's second leaf: "name|angle"
-    if not M.enabled then return end
+    if not M.enabled or (package.loaded.doors and package.loaded.doors.enabled~=false) then return end
     local name, to = data:match("^(.*)|(%-?%d+)$")
     local d = name and hostDoor(name)
     if d then
@@ -1010,65 +1010,151 @@ net.on("g.vis.door2", function(_, data) -- the guest turned a double door's seco
     log("PT|visual guest turned the second leaf of %s to %s: %s", tostring(name), tostring(to), d and "turning on the host" or "not on the host")
 end)
 net.on("g.vis.unlock", function(_, name)
-    if not M.enabled then return end
+    if not M.enabled or (package.loaded.doors and package.loaded.doors.enabled~=false) then return end
     local d = hostDoor(name)
     if d and d.CurrentState >= 3 then d:ForceUnlockDoor() end -- the game's own unlock (WorkLock); it opens the door as it does for the guest
     log("PT|visual guest unlocked door %s: %s, state=%s", name, d and "unlocked on the host" or "not on the host", d and tostring(d.CurrentState) or "?")
 end)
 
--- ARC anchor structures (BP_Spawn_Anchor_*): the guest's pull of its copy gives the guest the anchor item, so the host's structure must be
--- taken too, else the host pulls it again and the same anchor is deposited twice (hand play 2026-10-24). The host marks its structure taken
--- the way the game does after a pull (no item); its "tk=1" state removes the guest's copy, which also covers the host pulling one first.
+-- ARC anchor structures (BP_Spawn_Anchor_*): host-authoritative claim tracking prevents simultaneous-grab anchor dupes!
+-- Both host and guest report pulls within 50 ms; if two players pull the same anchor within RTT, the host claims the first
+-- winner and sends g.vis.anchordeny to the loser, which immediately strips the duplicate IA_Resource_Anchor_* from hand/inventory.
 local ANCHOR_FN = "/Game/Gameplay/Resources/AnchorBase/BP_Spawn_Anchor_Base_01.BP_Spawn_Anchor_Base_01_C:Long Grab Complete"
 local anchorHooked = false
+local claimedAnchors = {}   -- host: anchor key (path or FName) -> "host" | pcAddr
+local recentGuestAnchor = nil -- guest: { name, fname, at }
+RegisterLoadMapPreHook(function()
+    claimedAnchors = {}
+    recentGuestAnchor = nil
+end)
+
+local function stripDuplicateAnchor(reason)
+    if not safety.guest() then return end
+    local removed = false
+    pcall(function()
+        local im = FindFirstOf("BP_InventoryManager_C")
+        if not live(im) then return end
+        local function stripContainer(cont)
+            if not live(cont) or not cont.Slots then return false end
+            local hit = false
+            cont.Slots:ForEach(function(_, e)
+                if hit then return end
+                local slot = e:get()
+                if not live(slot) then return end
+                local item = nil
+                pcall(function()
+                    local items = slot:GetItems()
+                    if items and #items > 0 then item = items[1]:get() end
+                end)
+                if not live(item) then
+                    pcall(function() item = slot.CurrentItem end)
+                end
+                if live(item) and live(item.Archetype) then
+                    local an = item.Archetype:GetFName():ToString()
+                    if an:find("IA_Resource_Anchor", 1, true) then
+                        pcall(function() slot:RemoveAllItems({}) end)
+                        hit = true
+                    end
+                end
+            end)
+            return hit
+        end
+        if stripContainer(im.Inventory_PlayerHand) then
+            removed = true
+        elseif stripContainer(im.Inventory_Player) then
+            removed = true
+        end
+    end)
+    if removed then
+        pcall(function()
+            local ov = package.loaded.overlay
+            if ov and ov.post then ov.post("Partner grabbed that anchor first", "warn", "anchor.deny") end
+        end)
+        log("PT|visual removed duplicate anchor on guest (%s)", tostring(reason))
+    end
+end
+
 local function hookAnchors()
     if anchorHooked or M.mutate == "noanchorsync" then return end
-    -- a post hook never fires for this Blueprint function: the pre hook looks again once the pull has run
     anchorHooked = pcall(RegisterHook, ANCHOR_FN, function(self)
         if not (M.enabled and safety.active()) then return end
         local a = self:get()
         local guest = safety.guest()
-        common.defer(300, function()
-            if not (live(a) and a.SuccessfullyGrabbed == true) then return end -- inventory full: nothing was taken
+        local reported = false
+        local function checkPull()
+            if reported or not (live(a) and a.SuccessfullyGrabbed == true) then return end
+            reported = true
+            local fn = a:GetFName():ToString()
+            local dn = doorName(a) or fn
             if not guest then
-                -- the host's pull reaches the guest at once (the prop sweep's tk=1 came seconds later, and removed the copy silently)
-                if M.mutate ~= "noanchorfx" then net.toGuests("g.vis.anchortaken", a:GetFName():ToString()) end
+                claimedAnchors[fn] = "host"
+                claimedAnchors[dn] = "host"
+                if M.mutate ~= "noanchorfx" then net.toGuests("g.vis.anchortaken", fn) end
                 return
             end
-            local name = doorName(a)
-            if name then
-                net.toHost("g.vis.anchor", name)
-                log("PT|visual guest pulled anchor %s", name)
-            end
-        end)
+            recentGuestAnchor = { name = dn, fname = fn, at = os.clock() }
+            net.toHost("g.vis.anchor", dn)
+            log("PT|visual guest pulled anchor %s", dn)
+        end
+        common.defer(50, checkPull)
+        common.defer(250, checkPull)
     end)
 end
--- guest: the host pulled this anchor; our copy runs the game's own take (sound, beam fade, goo) without giving us the item
--- guess: AnchorTaken/PlayPrySound carry the effects (names in BP_Spawn_Anchor_Base_01); confirm by ear in a live session
+-- guest: the host (or another guest) pulled this anchor first; run visuals and strip any duplicate if we also just grabbed it!
 net.on("g.vis.anchortaken", function(_, name)
+    if not M.enabled then return end
+    if recentGuestAnchor and (os.clock() - recentGuestAnchor.at) < 4.0
+        and (recentGuestAnchor.fname == name or recentGuestAnchor.name == name) then
+        recentGuestAnchor = nil
+        stripDuplicateAnchor("anchortaken:" .. tostring(name))
+    end
     local a = mine[name]
-    if not (M.enabled and live(a)) or a.SuccessfullyGrabbed == true then return end
+    if not live(a) or a.SuccessfullyGrabbed == true then return end
     a.SuccessfullyGrabbed = true
     for _, f in ipairs({ "PlayPrySound", "AddAnchorPulledTag", "AnchorTaken", "removeAnchorGoo" }) do pcall(a[f], a) end
     pcall(function() a.Highlight:SetActive(false, false) end)
     pcall(function() a.GrabbableMesh:K2_DestroyComponent(a) end)
     log("PT|visual host pulled anchor %s: taken here", name)
 end)
-net.on("g.vis.anchor", function(_, name)
+net.on("g.vis.anchordeny", function(_, name)
+    if not (M.enabled and safety.guest()) then return end
+    recentGuestAnchor = nil
+    stripDuplicateAnchor("anchordeny:" .. tostring(name))
+end)
+net.on("g.vis.anchor", function(pc, name)
     if not M.enabled then return end
+    local pcAddr = live(pc) and pc:GetAddress() or 0
+    if claimedAnchors[name] and claimedAnchors[name] ~= pcAddr then
+        if live(pc) then net.toGuest(pc, "g.vis.anchordeny", name) end
+        log("PT|visual anchor dupe prevented (claimed): denied %s", tostring(name))
+        return
+    end
     for _, o in ipairs(FindAllOf("BP_Spawn_Anchor_Base_01_C") or {}) do
         if live(o) and (fpath(o) == name or o:GetFName():ToString() == name) and not fpath(o):find("/Engine/Transient", 1, true) then
-            if not o.SuccessfullyGrabbed then
-                o.SuccessfullyGrabbed = true
-                for _, f in ipairs({ "AddAnchorPulledTag", "AnchorTaken", "removeAnchorGoo" }) do pcall(o[f], o) end
-                pcall(function() o.Highlight:SetActive(false, false) end)
-                pcall(function() o.GrabbableMesh:K2_DestroyComponent(o) end)
+            local fn = o:GetFName():ToString()
+            if (claimedAnchors[fn] and claimedAnchors[fn] ~= pcAddr) or o.SuccessfullyGrabbed == true then
+                if live(pc) then net.toGuest(pc, "g.vis.anchordeny", name) end
+                log("PT|visual anchor dupe prevented (already grabbed): denied %s", tostring(name))
+                return
+            end
+            claimedAnchors[name] = pcAddr
+            claimedAnchors[fn] = pcAddr
+            o.SuccessfullyGrabbed = true
+            for _, f in ipairs({ "AddAnchorPulledTag", "AnchorTaken", "removeAnchorGoo" }) do pcall(o[f], o) end
+            pcall(function() o.Highlight:SetActive(false, false) end)
+            pcall(function() o.GrabbableMesh:K2_DestroyComponent(o) end)
+            -- Notify any OTHER guests immediately so they cannot grab it either
+            for _, g in ipairs(net.guests()) do
+                if live(g) and g:GetAddress() ~= pcAddr then
+                    pcall(net.toGuest, g, "g.vis.anchortaken", fn)
+                end
             end
             log("PT|visual guest pulled anchor %s: taken on the host", name)
             return
         end
     end
-    log("PT|visual guest pulled anchor %s: not on the host", name)
+    if live(pc) then net.toGuest(pc, "g.vis.anchordeny", name) end
+    log("PT|visual guest pulled anchor %s: not on the host (denied)", tostring(name))
 end)
 
 -- The host's map-placed doors (garage side rooms: chains broken with the impact hammer or a prybar, open or shut) go the other way
