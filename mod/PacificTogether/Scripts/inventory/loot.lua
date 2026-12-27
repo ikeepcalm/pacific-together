@@ -1588,6 +1588,29 @@ local wreckPending,wreckSent,wreckBodies,wreckActive={},{},{},false
 RegisterLoadMapPreHook(function()wreckPending,wreckSent,wreckBodies,wreckActive={},{},{},false end)
 local VEHICLE='/Game/Gameplay/Vehicles/Templates/BaseActors/BP_Template_BaseVehicle.BP_Template_BaseVehicle_C'
 local TRUNK='/Game/Gameplay/Vehicles/Templates/BaseActors/BP_TemplatePart_Trunk.BP_TemplatePart_Trunk_C'
+-- A solved lock and an open lid are separate native events. Accept only
+-- an actual open transition on an already unlocked, shared wreck part.
+local function openLid(a)
+    if a.AnimStateOpened then return end
+    a.AnimStateOpened=true
+    a.OpenTrunkTimeline:PlayFromStart()
+    a:SetHighlightOpened()
+end
+net.on("g.loot.lid",function(pc,data)
+    if common.netMode()~="listen" or not pc or not net.peerSupports(pc,"wreck-state") then return end
+    local epoch,id=data:match("^([^|]+)|(P%d+)$")
+    if not id or epoch~=net.worldToken() then return end
+    local e=ents[id]
+    local a=M.actorOf(id)
+    local trunk=StaticFindObject(TRUNK)
+    if not a or not alive(trunk) or not a:IsA(trunk) or a.AnimStateOpened or not alive(a.BP_LockedComponent) then return end
+    local o={}
+    a.BP_LockedComponent:GetLockStrength(o)
+    if tonumber(o.Strength)~=0 then return end
+    openLid(a)
+    a:UpdateTrunkState()
+    e.wreckAt=nil
+end)
 local function assetName(o)return alive(o) and ids.path2(o) or '-' end
 local function safeAsset(p)return p=='-' or (#p<1024 and p:match('^/Game/[%w_/%.-]+$')~=nil) end
 local function wreckTint(a)
@@ -1649,9 +1672,9 @@ LoopInGameThreadWithDelay(16,function()
             elseif row.kind=='T' and e.kind=='P' and a:IsA(StaticFindObject(TRUNK))and alive(a.BP_LockedComponent)then
                 local state,strength,opened=row.body:match('^(%d+),(%d+),([01])$')
                 a.BP_LockedComponent:SetLockStrength(tonumber(strength))
-                local wasOpen=a.AnimStateOpened;a.AnimStateOpened=opened=='1'
-                if a.AnimStateOpened and not wasOpen then a.OpenTrunkTimeline:PlayFromStart();a:SetHighlightOpened()
-                elseif tonumber(state)~=0 then a:InitializeTrunk(1)end
+                e.hostOpened=opened=='1'
+                if e.hostOpened then openLid(a)
+                elseif not a.AnimStateOpened and tonumber(state)~=0 then a:InitializeTrunk(1) end
                 a:UpdateTrunkState()
             elseif row.kind=='C' and e.kind=='P' then
                 local c=partBox(a)
@@ -1710,6 +1733,15 @@ LoopInGameThreadWithDelay(500,function()
         local e = ents[id]
         if e and (e.kind=='B' or e.kind=='P')and entityAlive(e)and(e.kind~='P' or alive(e.actor.ItemInstance))then
             local a=e.actor
+            -- Retry until the host's T row acknowledges the lid. WorkLock
+            -- can arrive after this packet. Never use a lid request to unlock.
+            if mode=="client" and e.kind=="P" and alive(trunk) and a:IsA(trunk)
+                and not e.hostOpened and a.AnimStateOpened and now>=(e.nextLid or 0) then
+                e.nextLid=now+1
+                local lock={}
+                if alive(a.BP_LockedComponent) then a.BP_LockedComponent:GetLockStrength(lock) end
+                if tonumber(lock.Strength)==0 then net.toHost("g.loot.lid",net.worldToken().."|"..id) end
+            end
             if e.pendingPartState then
                 local c=partBox(a)
                 if c and not menuShows(c)then local s=e.pendingPartState;e.pendingPartState=nil;applyState(e,s)end

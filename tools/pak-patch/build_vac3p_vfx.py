@@ -41,7 +41,10 @@ DEPLOY_TARGETS = [
     Path(r"D:\SteamLibrary\steamapps\common\Pacific Drive\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
     Path(r"D:\PacificTogetherTest\client1\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
     Path(r"D:\PacificTogetherTest\client2\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
+    Path(r"D:\PTNativeSeatsTest\client1\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
+    Path(r"D:\PTNativeSeatsTest\client2\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
 ]
+UE_COOKED_VFX = ROOT / "local/vac3p_cook/Saved/Cooked/WindowsNoEditor/Vac3P/Content/PacificTogether/VFX"
 
 def _make_crc_table() -> list[int]:
     tbl = []
@@ -210,102 +213,58 @@ def rewrite_uasset_names(uasset: bytes, replacements: dict[str, str], guid_seed:
 
 
 def build_assets() -> dict[str, bytes]:
+    # Cook parameter-only instances with cook_vac3p_instances.py. The
+    # actual parent shaders and all their textures come from the game.
+    assets = {}
+    for suffix in ("", "Lighting"):
+        parent = "M_extractor2Core" + suffix
+        name = "MI_extractor2Core" + suffix + "_3P"
+        rel = "PacificTogether/VFX/" + name
+        assets[rel + ".uasset"] = rewrite_uasset_names(
+            (UE_COOKED_VFX / (name + ".uasset")).read_bytes(),
+            {"M_VacTemplate": parent,
+             "/Game/PacificTogether/VFX/M_VacTemplate": "/Game/VFX/Gameplay/Items/extractor/" + parent},
+            rel)
+        assets[rel + ".uexp"] = (UE_COOKED_VFX / (name + ".uexp")).read_bytes()
+
     p = Pak(str(GAME_PAK0))
     by_path = {e.path: e for e in p.entries}
     try:
-        mpc_ua = p.read(by_path["PenDriverPro/Content/BaseArt/MPC/MPC_FPFOV.uasset"])
-        mpc_ue = bytearray(p.read(by_path["PenDriverPro/Content/BaseArt/MPC/MPC_FPFOV.uexp"]))
-        core_ua = p.read(by_path["PenDriverPro/Content/VFX/Gameplay/Items/extractor/M_extractor2Core.uasset"])
-        core_ue = bytearray(p.read(by_path["PenDriverPro/Content/VFX/Gameplay/Items/extractor/M_extractor2Core.uexp"]))
-        light_ua = p.read(by_path["PenDriverPro/Content/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting.uasset"])
-        light_ue = bytearray(p.read(by_path["PenDriverPro/Content/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting.uexp"]))
         ns_ua = p.read(by_path["PenDriverPro/Content/VFX/Gameplay/Items/extractor/NS_Extractor2_core.uasset"])
         ns_ue = p.read(by_path["PenDriverPro/Content/VFX/Gameplay/Items/extractor/NS_Extractor2_core.uexp"])
     finally:
         p.f.close()
 
-    # 1. Clone MPC_FPFOV -> MPC_FPFOV_3P with BlendEffect = 0.0 (keeps identical StateId so inline shaders match!)
-    assert struct.unpack_from("<f", mpc_ue, 581)[0] == 1.0, "Unexpected MPC_FPFOV BlendEffect offset"
-    struct.pack_into("<f", mpc_ue, 581, 0.0)
-    mpc_3p_ua = rewrite_uasset_names(
-        mpc_ua,
-        {
-            "/Game/BaseArt/MPC/MPC_FPFOV": "/Game/PacificTogether/VFX/MPC_FPFOV_3P",
-            "MPC_FPFOV": "MPC_FPFOV_3P",
-        },
-        "PT/VFX/MPC_FPFOV_3P",
-    )
-
-    # 2. Clone M_extractor2Core -> M_extractor2Core_3P pointing to MPC_FPFOV_3P + FPFOVBlend=0.0 in UniformExpressionSet
-    assert struct.unpack_from("<f", core_ue, 16421)[0] == 1.0, "Unexpected M_extractor2Core FPFOVBlend uniform offset"
-    struct.pack_into("<f", core_ue, 16421, 0.0)
-    core_3p_ua = rewrite_uasset_names(
-        core_ua,
-        {
-            "/Game/VFX/Gameplay/Items/extractor/M_extractor2Core": "/Game/PacificTogether/VFX/M_extractor2Core_3P",
-            "M_extractor2Core": "M_extractor2Core_3P",
-            "/Game/BaseArt/MPC/MPC_FPFOV": "/Game/PacificTogether/VFX/MPC_FPFOV_3P",
-            "MPC_FPFOV": "MPC_FPFOV_3P",
-        },
-        "PT/VFX/M_extractor2Core_3P",
-    )
-
-    # 3. Clone M_extractor2CoreLighting -> M_extractor2CoreLighting_3P pointing to MPC_FPFOV_3P + FPFOVBlend=0.0
-    assert struct.unpack_from("<f", light_ue, 1726)[0] == 1.0, "Unexpected M_extractor2CoreLighting ScalarValues[2] offset"
-    assert struct.unpack_from("<f", light_ue, 15440)[0] == 1.0, "Unexpected M_extractor2CoreLighting FPFOVBlend uniform offset"
-    struct.pack_into("<f", light_ue, 1726, 0.0)
-    struct.pack_into("<f", light_ue, 15440, 0.0)
-    light_3p_ua = rewrite_uasset_names(
-        light_ua,
-        {
-            "/Game/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting": "/Game/PacificTogether/VFX/M_extractor2CoreLighting_3P",
-            "M_extractor2CoreLighting": "M_extractor2CoreLighting_3P",
-            "/Game/BaseArt/MPC/MPC_FPFOV": "/Game/PacificTogether/VFX/MPC_FPFOV_3P",
-            "MPC_FPFOV": "MPC_FPFOV_3P",
-        },
-        "PT/VFX/M_extractor2CoreLighting_3P",
-    )
-
-    # 4. Clone NS_Extractor2_core -> NS_Extractor2_core_3P referencing M_extractor2Core_3P & M_extractor2CoreLighting_3P
+    # 2. Clone NS_Extractor2_core -> NS_Extractor2_core_3P referencing our cooked WPO-free materials
     ns_3p_ua = rewrite_uasset_names(
         ns_ua,
         {
             "/Game/VFX/Gameplay/Items/extractor/NS_Extractor2_core": "/Game/PacificTogether/VFX/NS_Extractor2_core_3P",
+            "Material": "MaterialInstanceConstant",
             "NS_Extractor2_core": "NS_Extractor2_core_3P",
-            "/Game/VFX/Gameplay/Items/extractor/M_extractor2Core": "/Game/PacificTogether/VFX/M_extractor2Core_3P",
-            "M_extractor2Core": "M_extractor2Core_3P",
-            "/Game/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting": "/Game/PacificTogether/VFX/M_extractor2CoreLighting_3P",
-            "M_extractor2CoreLighting": "M_extractor2CoreLighting_3P",
+            "/Game/VFX/Gameplay/Items/extractor/M_extractor2Core": "/Game/PacificTogether/VFX/MI_extractor2Core_3P",
+            "M_extractor2Core": "MI_extractor2Core_3P",
+            "/Game/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting": "/Game/PacificTogether/VFX/MI_extractor2CoreLighting_3P",
+            "M_extractor2CoreLighting": "MI_extractor2CoreLighting_3P",
         },
         "PT/VFX/NS_Extractor2_core_3P",
     )
 
-    assets = {
-        "PacificTogether/VFX/MPC_FPFOV_3P.uasset": mpc_3p_ua,
-        "PacificTogether/VFX/MPC_FPFOV_3P.uexp": bytes(mpc_ue),
-        "PacificTogether/VFX/M_extractor2Core_3P.uasset": core_3p_ua,
-        "PacificTogether/VFX/M_extractor2Core_3P.uexp": bytes(core_ue),
-        "PacificTogether/VFX/M_extractor2CoreLighting_3P.uasset": light_3p_ua,
-        "PacificTogether/VFX/M_extractor2CoreLighting_3P.uexp": bytes(light_ue),
-        "PacificTogether/VFX/NS_Extractor2_core_3P.uasset": ns_3p_ua,
-        "PacificTogether/VFX/NS_Extractor2_core_3P.uexp": ns_ue,
-    }
+    assets["PacificTogether/VFX/NS_Extractor2_core_3P.uasset"] = ns_3p_ua
+    assets["PacificTogether/VFX/NS_Extractor2_core_3P.uexp"] = ns_ue
 
-    # Clean old cooked VFX files first
-    vfx_dir = COOKED_OUT / "PacificTogether/VFX"
-    if vfx_dir.is_dir():
-        shutil.rmtree(vfx_dir)
     for rel, blob in assets.items():
         dst = COOKED_OUT / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(blob)
 
-    for name in ("MPC_FPFOV_3P", "M_extractor2Core_3P", "M_extractor2CoreLighting_3P", "NS_Extractor2_core_3P"):
+    for name in ("MI_extractor2Core_3P", "MI_extractor2CoreLighting_3P", "NS_Extractor2_core_3P"):
         ua_path = COOKED_OUT / "PacificTogether/VFX" / (name + ".uasset")
         names, imps, exps = uinfo.parse(str(ua_path))
-        print(f"Verified {name}: {len(names)} names, {len(imps)} imps, {len(exps)} exps")
+        assert "MF_WeaponFOV" not in names and "MFL_WeaponFOV" not in names and "MPC_FPFOV" not in names
+        print(f"Verified {name}: {len(names)} names, {len(imps)} imps, {len(exps)} exps (0 WeaponFOV refs)")
         for imp in imps:
-            if any(k in str(imp) for k in ("extractor", "MPC_FPFOV")):
+            if any(k in str(imp) for k in ("extractor", "Noise")):
                 print(f"  imp: {imp}")
 
     return assets

@@ -7,7 +7,10 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ### Fixed
 
-- The thermal vacuum now follows the first-person light and particle timelines through changes of direction. A separate glowing core is anchored inside the third-person globe so the first-person field-of-view correction no longer moves it across the screen.
+- Patch up only appears for an injured teammate with a recent health report.
+- When a guest opens a wreck trunk, the host now plays the lid animation once the lock is cleared.
+- Picking up an anchor refreshes the guest's ARC insertion prompt, including after an inactive highlight.
+- The thermal vacuum now follows the first-person light and particle timelines through changes of direction. The remote vacuum now uses the original Niagara emitters and game materials with first-person FOV correction disabled for the observer. Missing VFX packages no longer show a floating first-person effect.
 - A guest's request to swing a door cannot remove the host's lock. Lock work and electronic unlocks use the remaining resistance, with shared wreck part IDs for trunks and truck parts. Building snapshots include partial lock progress.
 - ARC Doc tracks each seated guest's healing and battery cost separately. A guest already receiving native treatment skips the shared tick.
 - **Dome Light v3 (`vehicle/car.lua`, `vehicle/upgrades.lua`):** Removed the legacy conflicting `interiorTick()` / `g.up.i` loop from `upgrades.lua` and rebuilt interior dome light synchronization on `car.lua`'s gearbox/ignition model (`M.lastObservedTopLight`, `g.car.anim` `toplight=0|1`, spam-proof coalescer, zero ping-pong).

@@ -31,6 +31,11 @@ end
 local others, lastSent, lastAt, clamped = {}, "", 0, false
 
 function M.pct(cur, max) return cur <= 1.01 and 0 or math.floor(cur / max * 100 + 0.5) end
+function M.needsHeal(id)
+    local o = others[id]
+    return o ~= nil and o.injured == true and not o.down and os.time() - o.hpAt <= M.STALE
+end
+
 function M.isDown(id)
     local o = others[id]
     return o ~= nil and o.down == true and os.time() - o.t <= M.STALE
@@ -253,9 +258,11 @@ end)
 
 net.share("g.health.hp", function(_, data, from)
     local c, m = data:match("^([%d.]+),([%d.]+)$")
-    if c then
+    c, m = tonumber(c), tonumber(m)
+    if c and m and m > 0 then
         local o = others[from] or {}
-        o.pct, o.t = M.pct(tonumber(c), tonumber(m)), os.time()
+        o.pct, o.t = M.pct(c, m), os.time()
+        o.injured, o.hpAt = c > 1.01 and c < m, o.t
         others[from] = o
     end
 end)

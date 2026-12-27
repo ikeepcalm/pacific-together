@@ -180,6 +180,14 @@ end
 local function loadObj(p)
     local o = StaticFindObject(p)
     if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
+    if not valid(o) then
+        pcall(function()
+            local sys = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+            if valid(sys) then
+                o = sys:LoadAsset_Blocking(sys:Conv_SoftObjPathToSoftObjRef(sys:MakeSoftObjectPath(p)))
+            end
+        end)
+    end
     return valid(o) and o or nil
 end
 
@@ -473,10 +481,21 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
                 c = c:get()
                 if valid(c) then
                     if isVacT2 and c:GetAddress() == a.NS_Extractor2_core:GetAddress() then
-                        -- Niagara's mesh renderers bake weapon FOV into both materials.
-                        -- Keep the native attachment as a pivot for world-space materials.
-                        c:SetHiddenInGame(true,false)
-                        c:Deactivate()
+                        -- Stock Niagara emitters and shader parents, with FPFOVBlend disabled only on the remote instances.
+                        local sys3p = loadObj("/Game/PacificTogether/VFX/NS_Extractor2_core_3P.NS_Extractor2_core_3P")
+                        -- Never leave the FP emitter on a remote tool with a missing or stale pak.
+                        local ready = valid(sys3p) and pcall(function() c:SetAsset(sys3p, true) end)
+                            and valid(c.Asset) and c.Asset:GetAddress()==sys3p:GetAddress()
+                        c:SetHiddenInGame(not ready, false)
+                        c:SetVisibility(ready, false)
+                        if not ready then
+                            c:Deactivate()
+                            log("PT|hands missing vacuum VFX, update PT_Coop_P.pak")
+                        end
+                        pcall(function() c:SetActorParameter(FName("GoalBp"), a) end)
+                        pcall(function() c:SetFloatParameter(FName("intensity"), 1.0) end)
+                        pcall(function() c:SetFloatParameter(FName("mult"), 100.0) end)
+                        pcall(function() c:SetFloatParameter(FName("speed"), 1.25) end)
                     else
                         pcall(function() c:DeactivateImmediate() end)
                         pcall(function() c:Deactivate() end)
@@ -530,6 +549,9 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
     base.Scale3D = { X = s, Y = s, Z = s }
     a:K2_AttachToComponent(survivor.handMesh(char), FName("hand_r"), 2, 2, 2, false)
     a:K2_SetActorRelativeTransform(base, false, {}, true)
+    if spec.kind == "vac" and valid(a.NS_Extractor2_core) and not a.NS_Extractor2_core.bHiddenInGame then
+        pcall(function() a.NS_Extractor2_core:Activate(true) end)
+    end
     return a, base, body and {actor=a,mesh=body,scale=s,kind=spec.kind}
 end
 
@@ -635,33 +657,6 @@ local function build(char, st, remote)
         if valid(a) then
             m.actor = a
             m.parts[1]=a
-            m.parts[1]=a
-            if arch=="IA_Tool_Target_Vacuum_T2" and valid(a.NS_Extractor2_core) then
-                local layers={
-                    {"Sphere_MidPoly","/Game/Gameplay/Inventory/Items/Car/Internal/LIMBox/MI_LimBox_Emissive_Red",3.1},
-                    {"Hemisphere","/Game/VFX/Gameplay/Items/extractor/M_extractor2CoreLighting",5.2},
-                }
-                for index,v in ipairs(layers) do
-                    local mesh="/Game/VFX/Meshes/SM_FX_"..v[1]..".SM_FX_"..v[1]
-                    local src=loadObj(v[2].."."..v[2]:match("[^/]+$"))
-                    local fx=src and meshActor(char,mesh)
-                    if fx then
-                        m.parts[#m.parts+1]=fx
-                        local comp=fx.StaticMeshComponent
-                        fx:K2_AttachToComponent(a.NS_Extractor2_core,FName("None"),2,2,2,false)
-                        local r=v[3]/comp.StaticMesh:GetBounds().BoxExtent.X
-                        fx:SetActorRelativeScale3D({X=r,Y=index==1 and r*.68 or r,Z=index==1 and r*.74 or r})
-                        comp:SetTranslucentSortPriority(4)
-                        local mid=comp:CreateDynamicMaterialInstance(0,src,FName("None"))
-                        mid:SetScalarParameterValue(FName("FPFOVBlend"),0)
-                        if index==1 then
-                            m.vortex,m.ember=fx,mid
-                            mid:SetVectorParameterValue(FName("Color 1"),{R=1,G=.055,B=.006,A=1})
-                            mid:SetScalarParameterValue(FName("Final Brightness Scale 1"),65)
-                        end
-                    end
-                end
-            end
             m.base = base
             m.nativeTool = true
             m.nativeKind = spec.kind
@@ -1083,13 +1078,6 @@ local function follow(char, m, pid)
         local dt = math.min(.1, now - (m.heatAt or now))
         m.heatAt = now
         if m.heat then
-            if valid(m.vortex) then
-                local spin=math.min(1,m.heat[2]/math.max(.001,m.actor.Timeline_0:GetTimelineLength()))
-                m.vortex:K2_AddActorLocalRotation({Pitch=dt*37,Yaw=dt*(75+45*spin),Roll=0},false,{},true)
-                if valid(m.ember) then
-                    m.ember:SetScalarParameterValue(FName("Final Brightness Scale 1"),65+65*spin+12*math.sin(now*8))
-                end
-            end
             m.heatAt=now
             for i,curve in ipairs({m.actor.lightAnim,m.actor.Timeline_0}) do
                 if valid(curve) then

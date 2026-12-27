@@ -279,7 +279,8 @@ local function ensureHooks()
         local lc = self:get()
         if not live(lc) then return end
         local owner = lc:GetOwner()
-        if not live(owner) or isTransient(owner) then return end
+        if not live(owner) then return end
+        if isTransient(owner) and not (package.loaded.loot and package.loaded.loot.idOf(owner)) then return end
         local cls = owner:GetClass():GetFName():ToString()
         local building=cls:find("BP_Door_",1,true)
         local lease = common.lease(owner)

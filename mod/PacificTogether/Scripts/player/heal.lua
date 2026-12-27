@@ -49,6 +49,7 @@ local function press()
         ov.post("Hold [E] near " .. ov.nameOf(target) .. " to revive them!", "info", "heal")
         return
     end
+    if not (hl and hl.needsHeal(id)) then return end
     readyAt = os.clock() + M.COOLDOWN
     net.sendTo(id, "g.heal.give", "")
     ov.post("You patched up " .. ov.nameOf(target), "good", "heal")
@@ -67,7 +68,8 @@ LoopInGameThreadWithDelay(150, function()
     if safety.active() or ALWAYS then
         local pc = UEHelpers.GetPlayerController()
         local target = valid(pc) and os.clock() >= readyAt and partnerInReach(pc)
-        if target and hl and hl.isDown and hl.isDown(net.idOf(target)) then return end
+        if target and hl and hl.isDown(net.idOf(target)) then return end
+        if target and not (hl and hl.needsHeal(net.idOf(target))) then target=nil end
         if ALWAYS or target then want = "[H] Patch up " .. (target and ov.nameOf(target) or ov.other()) end
     end
     ov.hint(want)

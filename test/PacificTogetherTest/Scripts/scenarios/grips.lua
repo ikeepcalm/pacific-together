@@ -160,7 +160,7 @@ return function(T)
                 if sample and name:find(sample[1],1,true) then
                     if thermal then
                         local core=a.NS_Extractor2_core
-                        if not core:IsValid() or not core.bHiddenInGame then return false end
+                        if not core:IsValid() then return false end
                         thermalInfo(a)
                         log("PT|info thermal visible %s",core.Asset:GetFullName())
                         return core:IsActive() and core:IsVisible() and not core.bHiddenInGame and core.Asset:GetFName():ToString()=="NS_Extractor2_core_3P"
@@ -308,9 +308,21 @@ return function(T)
                         L.own():GetActiveHandItem(false,o)
                         local h=o["Hand Item"]
                         thermalInfo(h)
-                        T.console("Shot showui")
+                        h:SpinUpAnimStart()
+                        h:T2SpinUpStart()
+                    end})
+                    add({wait=2})
+                    add({run=function()
+                        local o={}
+                        L.own():GetActiveHandItem(false,o)
+                        local h=o["Hand Item"]
+                        h.Timeline_0:Stop()
+                        h.Timeline_0:SetPlaybackPosition(h.Timeline_0:GetTimelineLength(),false,true)
                         h.lightAnim:Stop()
-                        h.lightAnim:SetPlaybackPosition(h.lightAnim:GetTimelineLength()*.45,false,true)
+                        h.lightAnim:SetPlaybackPosition(h.lightAnim:GetTimelineLength(),false,true)
+                    end})
+                    add({wait=1})
+                    add({run=function() T.console("Shot showui")
                     end})
                 end
                 add({check="grip_ack_"..i,timeout=42,cond=function() return has(key) end})
@@ -328,7 +340,7 @@ return function(T)
                         for _,a in ipairs(FindAllOf("BP_Tool_Target_ItemHarvest_Vacuum_Light_T2_C") or {}) do
                             if a:IsValid() and a:GetAttachParentActor():IsValid() then
                                 local curve=a.lightAnim
-                                if math.abs(curve:GetPlaybackPosition()/curve:GetTimelineLength()-.45)<.02 then return true end
+                                if math.abs(curve:GetPlaybackPosition()/curve:GetTimelineLength()-1)<.02 and a.Timeline_0:GetPlaybackPosition()>=.98*a.Timeline_0:GetTimelineLength() then return true end
                             end
                         end
                     end})

@@ -5,12 +5,13 @@
 -- Run: tools/run-test.ps1 -Scenario healhint -Fixture zone -Headless    Mutation healhintalways: always shown, the first check fails.
 return function(T)
     local L = require("scenarios.sessionlib")(T)
-    local mapName = "Rural_Forest_Radio_Scylla_02"
+    local garage=os.getenv("PT_FIXTURE")=="garage" or T.MUTATE=="garageheal"
+    local mapName = garage and "RB_Garage" or "Rural_Forest_Radio_Scylla_02"
     local fly = { run = function() local m = T.ROLE == "host" and L.own() or T.myPawn(); m.CharacterMovement:SetMovementMode(5, 0) end }
     local function hint() -- "[key] text" of the visible hint (overlay.lua: a key box beside the text in PTHintRow), nil when hidden
         local row
         for _, b in ipairs(FindAllOf("HorizontalBox") or {}) do
-            if b:IsValid() and b:GetFName():ToString() == "PTHintRow" and b:GetVisibility() == 3 and b:GetOuter():GetOuter():IsInViewport() then row = b end
+            if b:IsValid() and b:GetFName():ToString():match("^PTHintRow") and b:GetVisibility() == 3 and b:GetParent():IsValid() then row = b end
         end
         if not row then return nil end
         local key, text = "", ""
@@ -44,11 +45,16 @@ return function(T)
             local g = L.guestChar():K2_GetActorLocation()
             L.own():K2_TeleportTo({ X = g.X + 200, Y = g.Y, Z = g.Z }, { Pitch = 0, Yaw = 180, Roll = 0 })
         end) end
-        for _, s in ipairs(T.loadFixture("zone")) do add(s) end
+        for _, s in ipairs(T.loadFixture(garage and "garage" or "zone")) do add(s) end
         add({ check = "host_listen", timeout = 120, cond = function() return T.netMode() == "listen" and T.listening() and T.map() == mapName end })
         add({ check = "host_guest_in", timeout = 240, cond = function() return L.guestChar() ~= nil end })
         add({ wait = 8 })
         add(fly)
+        add({ run = function()
+            local m=FindFirstOf("BP_ResourceManager_C")
+            m.PlayerHealth:Adjust(m,m.PlayerHealth.Maximum-m.PlayerHealth.Current)
+        end })
+        add({check="host_full_aim",timeout=100,cond=function() stand(); return polled("t.full") end})
         add({ run = function() -- hurt, so the guest's heal is taken
             local m = FindFirstOf("BP_ResourceManager_C")
             m.PlayerHealth:Adjust(m, -50)
@@ -75,7 +81,10 @@ return function(T)
         aim(180), { wait = 3 },
         { check = "guest_hint_hidden_not_aiming", timeout = 2, cond = function() local h = hint(); T.log("PT|info hint (away)=%s", tostring(h)); return h == nil end },
         aim(0),
-        { check = "guest_hint_shown_when_aiming", timeout = 10, cond = function() local h = hint(); T.log("PT|info hint (aim)=%s", tostring(h)); return h ~= nil and h:find("[H]", 1, true) ~= nil end },
+        { wait=2 },
+        {check="guest_full_hidden",timeout=3,cond=function() return hint()==nil end},
+        {run=function() send("t.full","1") end},
+        { check = "guest_hint_shown_when_aiming", timeout = 25, cond = function() aim(0).run(); local h = hint(); T.log("PT|info hint (aim)=%s", tostring(h)); return h ~= nil and h:find("[H]", 1, true) ~= nil end },
         { run = function() send("t.aimed", "1") end },
         { check = "guest_hint_hidden_on_cooldown", timeout = 40, cond = function() local h = hint(); T.log("PT|info hint (cooldown)=%s", tostring(h)); return h == nil end },
         { wait = 2 },

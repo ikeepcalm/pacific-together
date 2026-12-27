@@ -401,6 +401,43 @@ local function hookAll()
     end
 end
 
+-- Re-evaluate the native insert interaction after the guest's hand or
+-- receiver changes. Leave aim, reach, door checks and deposit to the game.
+local arcFocus
+local function refreshAnchor()
+    local pc=UEHelpers.GetPlayerController()
+    local pawn=valid(pc) and pc.Pawn
+    if not valid(pawn) or pawn:GetClass():GetFName():ToString()~="PDP_MainCharacter_C" then arcFocus=nil;return end
+    local hand={}
+    pawn:GetActiveHandItem(false,hand)
+    local item=hand["Hand Item"]
+    if not valid(item) or not valid(item.Instance) or not valid(item.Instance.Archetype)
+        or not item.Instance.Archetype:GetFName():ToString():match("^IA_Resource_Anchor_") then
+        arcFocus=nil
+        return
+    end
+    local arc=common.first("BP_Carpart_Internal_Gobbler_C")
+    if not arc or arc.Gobbling or not valid(arc.Highlight) then arcFocus=nil;return end
+    local key=common.identity(arc)..":"..common.identity(item)
+    local highlight=arc.Highlight
+    if arcFocus==key and highlight:IsActive() then return end
+    local inventory=common.first("BP_InventoryManager_C")
+    local hm=common.first("BP_HighlightManager_C")
+    if not inventory or not hm then return end
+    local out={}
+    inventory:GetAnchorInventories(out)
+    if not valid(out.GobblerInventory) then return end
+    local external=arc.BP_InventoryContainerComponent_ExternalInventory
+    if valid(external) and not same(external.Container,out.GobblerInventory) then
+        external.Container=out.GobblerInventory
+    end
+    if not arc:K2_ShouldHighlight(highlight) then return end
+    if not highlight:IsActive() then highlight:SetActive(true,false) end
+    hm["Refresh Highlight"](hm,highlight)
+    arcFocus=key
+end
+RegisterLoadMapPreHook(function() arcFocus=nil end)
+
 -- slow on purpose: every call here walks the object array, and the guest's camera in a moving car notices a hitch
 local beat = 0
 LoopInGameThreadWithDelay(1000, function()
@@ -411,7 +448,8 @@ LoopInGameThreadWithDelay(1000, function()
 end)
 
 LoopInGameThreadWithDelay(200, function()
-    if not guest() then healPend = {}; return end
+    if not guest() then healPend = {}; arcFocus=nil; return end
+    try("anchor hint",refreshAnchor)
     try("heals", flushHeals)
 end)
 
