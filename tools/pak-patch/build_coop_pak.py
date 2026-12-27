@@ -1058,6 +1058,14 @@ def main() -> None:
                 shutil.copyfile(players / rel, OUT_ROOT / rel)
                 menu_files.add(rel)
 
+    vfx_cooked = ROOT / "tools/pak-patch/cooked"
+    for name in ("MI_extractor2Core_3P", "MI_extractor2CoreLighting_3P", "NS_Extractor2_core_3P"):
+        for ext in (".uasset", ".uexp"):
+            rel = Path("PacificTogether/VFX") / (name + ext)
+            (OUT_ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(vfx_cooked / rel, OUT_ROOT / rel)
+            menu_files.add(rel)
+
     verify_all(dst_door, dst_car, dst_char)
     building_door_patch.verify_doors(dst_bldg_single, dst_bldg_double)
     # Do not silently include unrelated files from another local test.

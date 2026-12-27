@@ -19,7 +19,7 @@ Olympic Exclusion Zone.
 > **Early access.** The mod is fully playable, but it is still being polished - expect the odd glitch, and see
 > [Known issues](#known-issues). If something breaks mid-run, press **F9** for the rescue menu.
 
-Unreleased development changes use protocol **10**; both players need the same development build.
+Version **0.9.8.1** uses protocol **13**. The host and all guests need the same mod build.
 
 ## Features
 

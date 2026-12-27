@@ -5,6 +5,12 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+## [0.9.8.1] - 2026-12-28
+
+Network protocol **13**. Install the matching Lua scripts, native DLL, and unified
+`PT_Coop_P.pak` on the host and all guests. Supports Pacific Drive v1.15.0
+(Steam build 21896301).
+
 ### Fixed
 
 - Patch up only appears for an injured teammate with a recent health report.
