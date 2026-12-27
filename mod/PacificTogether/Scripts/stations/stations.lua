@@ -34,23 +34,68 @@ local function fullpath(o) return o:GetFullName():match("^%S+ (.+)$") end
 -- Part Shredder -------------------------------------------------------------------------------------------------------------
 
 local SHRED = "/Game/Gameplay/CarGarage/Stations/PartShredder/BP_Garage_PartShredder.BP_Garage_PartShredder_C"
-local shredded, shredAt = {}, 0 -- guest: specs of what the local shredder took, sent once the run is over
+local shredded, shredAt, shredFlushQueued = {}, 0, false -- guest: specs of what the local shredder took, flushed fast (~60 ms)
 M.shredVisualOnly = false       -- guest: true while replaying host's visual shred animation (empty products, do not send back)
 M.shredSourcePC = nil           -- host: guest PC that initiated g.st.shred so we don't bounce visual shred back to them
+
+local function flushGuestShred()
+    shredFlushQueued = false
+    if not guest() or #shredded == 0 then return end
+    if os.clock() - shredAt < 0.05 then
+        shredFlushQueued = true
+        common.defer(60, flushGuestShred)
+        return
+    end
+    net.toHost("g.st.shred", table.concat(shredded, "\n"))
+    log("PT|st shred intent %d items", #shredded)
+    shredded = {}
+end
 
 local function shredHook(self, inst)
     if not guest() then return end
     local s = self:get()
+    -- Ensure mesh & glow light stay visible when Guest starts shredding locally
+    if valid(s) then
+        pcall(function()
+            if valid(s.ShreddedItemMesh) then s.ShreddedItemMesh:SetVisibility(true, false) end
+            if valid(s.EffectLight) then s.EffectLight:SetIntensityScale(1.0) end
+        end)
+    end
     -- the local products would be a second copy of what the host's shredder makes
     pcall(function() s.SmashedProducts:Empty() end)
     if M.shredVisualOnly then return end
+    -- T2 throw-into-hoop items were already sent to Host via g.st.shredthrow at catch time (do NOT double-shred!)
+    if M.suppressThrowUntil and os.clock() < M.suppressThrowUntil then
+        M.suppressThrowUntil = nil
+        return
+    end
     local i = inst:get()
     if not valid(i) then return end
     shredded[#shredded + 1] = ids.spec(i)
     shredAt = os.clock()
+    if not shredFlushQueued then
+        shredFlushQueued = true
+        common.defer(60, flushGuestShred)
+    end
 end
 
 local kick = false
+local function hostShredder()
+    if not (kick and host()) then return end
+    local s = first("BP_Garage_PartShredder_C")
+    if not s or s.IsShredding then return end
+    kick = false
+    local cont = nil
+    local bfl = ids.bfl()
+    if valid(bfl) and valid(s.Instance) then
+        local o = {}
+        pcall(function() bfl:GetInstanceContainer(s.Instance, s, o) end)
+        cont = o.Container
+    end
+    s:OnTransactionEnd(valid(cont) and cont or s.BP_InventoryContainerComponent) -- what closing the shredder's container does
+    common.defer(8000, function() M.shredSourcePC = nil end)
+end
+
 net.on("g.st.shred", function(pc, data)
     if not host() then return end
     local sh = first("BP_Garage_PartShredder_C")
@@ -73,7 +118,11 @@ net.on("g.st.shred", function(pc, data)
         log("PT|st shred: %d items sent back to the guest", #back)
     end
     kick = n > 0
-    if kick then M.shredSourcePC = pc end
+    if kick then
+        M.shredSourcePC = pc
+        -- Kick immediately instead of waiting for the 500 ms loop!
+        pcall(hostShredder)
+    end
     log("PT|st shred %d items put in the host's shredder", n)
     if n > 0 then ov.post(ov.nameOf(pc) .. " is using the part shredder", "good", "st.shred") end
 end)
@@ -94,15 +143,6 @@ net.on("g.st.shredback", function(_, data)
         end
     end
 end)
-
-local function hostShredder()
-    if not (kick and host()) then return end
-    local s = first("BP_Garage_PartShredder_C")
-    if not s or s.IsShredding then return end
-    kick = false
-    s:OnTransactionEnd(s.BP_InventoryContainerComponent) -- what closing the shredder's container does
-    common.defer(8000, function() M.shredSourcePC = nil end)
-end
 
 -- Research ------------------------------------------------------------------------------------------------------------------
 

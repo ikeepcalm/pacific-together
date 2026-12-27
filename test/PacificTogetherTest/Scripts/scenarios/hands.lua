@@ -1,10 +1,10 @@
 -- P1 hands: each player sees what the other holds and does with it, both directions (host sees guest, then guest sees host).
 --   Fixture `garage`. Per direction the acting side (A) does one thing, the observing side (B) checks its view of A's character:
 --   1 item     A holds a flashlight: B has a mesh actor attached to A's character with the same mesh as A's hand, within 2 s
---   2 light    A presses the flashlight's use input (the game's own toggle): B has a light at A's head, and the use swing ran
+--   2 light    A presses the flashlight's use input (the game's own toggle): B sees the light without a swing
 --   3 off      A presses again: the light is gone
 --   4 switch   A holds a patch kit instead: the mesh follows (a different one), no light
---   5 use      A presses the patch kit's use input: B sees the use swing (the mannequin has no tool montage, the mirror swings)
+--   5 use      A presses the patch kit's use input: B keeps the grip without an artificial swing
 --   6 empty    A puts the stack back in the pack: the mirror is gone
 --   7 carry    A holds a two-handed item (a car door): the mirror sits in front of the chest, not on the hand
 --   8 hammer   A holds the Impact Hammer: B's mirror is the tool's world mesh (one piece, "_World"), no part over 100 uu
@@ -106,12 +106,17 @@ return function(T)
         local m = a and a.StaticMeshComponent.StaticMesh
         return (m and m:IsValid()) and m:GetFullName() or "none"
     end
-    -- hand_r for one-hand items; "None" with the item 45 uu in front of the character for the two-handed carry
+    -- hand_r for one-hand items; "None" with the mesh centre in front of the character for the two-handed carry
     local function mirrorSocket()
         local a = mirror()
         if not a then return "none" end
         local s = a.RootComponent:GetAttachSocketName():ToString()
-        return s == "None" and string.format("chest(x=%.0f)", a.RootComponent.RelativeLocation.X) or s
+        if s~="None" then return s end
+        local c=a.StaticMeshComponent
+        local k=StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+        local t=k:MakeRelativeTransform(c:K2_GetComponentToWorld(),a:GetAttachParentActor():GetTransform())
+        local center=k:TransformLocation(t,c.StaticMesh:GetBounds().Origin)
+        return center.X>20 and center.X<80 and math.abs(center.Y)<1 and "chest" or "offset"
     end
     local function lightAtHead()
         local o = otherC()
@@ -130,7 +135,7 @@ return function(T)
         end
         return false
     end
-    -- the mirror's use swing is a rotation of the mirror for 0.45 s: sample it every 30 ms
+    -- Detect unwanted item rotation relative to its socket during use.
     local function startSampler()
         if sampling then return end
         sampling = true
@@ -213,9 +218,9 @@ return function(T)
         end)
         phase(2, "light", function() press() end, function()
             log("PT|info %s light=%s swing=%s", d.b, tostring(lightAtHead()), tostring(swing.last))
-            return lightAtHead() and swing.last ~= nil
+            return lightAtHead() and swing.last == nil
         end)
-        phase(3, "lightoff", function() press() end, function() return not lightAtHead() end)
+        phase(3, "lightoff", function() press() end, function() return not lightAtHead() and not swing.last end)
         phase(4, "switch", function() hold(PATCH) end, function(mesh)
             local m = mirrorMesh()
             log("PT|info %s switch mirror=%s hand=%s", d.b, m, mesh)
@@ -223,7 +228,7 @@ return function(T)
         end)
         phase(5, "use", function() press() end, function()
             log("PT|info %s swing=%s", d.b, tostring(swing.last))
-            return swing.last ~= nil
+            return swing.last == nil
         end)
         -- nothing in hand: the equipped tool leaves its pack slot (the game then has no hand item; a tool put back is the same state)
         phase(6, "empty", function()
@@ -238,7 +243,7 @@ return function(T)
         phase(7, "carry", function() hold(DOOR) end, function(mesh)
             local s, m = mirrorSocket(), mirrorMesh()
             log("PT|info %s carry socket=%s mirror=%s hand=%s", d.b, s, m, mesh)
-            return s == "chest(x=45)" and sameTool(m, mesh)
+            return s == "chest" and sameTool(m, mesh)
         end)
     end
     add({ wait = 3 })

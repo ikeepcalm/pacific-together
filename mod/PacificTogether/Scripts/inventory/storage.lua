@@ -479,6 +479,10 @@ local function applyMerged(e, c, mode, map, rev)
             pcall(loot.syncFromStorage, e.id, lay, okN and n or nil)
         end
     end
+    if e.id == "I:PartsLocker.Incubator.1" then
+        local sfx = package.loaded.stations_fx
+        if sfx and sfx.onIncubatorContainerChanged then pcall(sfx.onIncubatorContainerChanged) end
+    end
     return true, lay, actualMap
 end
 

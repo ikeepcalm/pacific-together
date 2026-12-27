@@ -48,12 +48,17 @@ local replaying = false
 local hooked = {}
 local lastChgSent, lastChgAt = "", 0
 local lastIncSent, lastIncAt = "", 0
+local guestIncGraceUntil = 0
 local activeNozzles = {} -- playerId -> { pump, handle, char, fueling }
 
 RegisterLoadMapPreHook(function()
     actorCache = {}
     lastChgSent, lastChgAt = "", 0
     lastIncSent, lastIncAt = "", 0
+    guestIncGraceUntil = 0
+    guestThrowUntil = 0
+    replayingShredThrow = false
+    hostWasShredding = false
     activeNozzles = {}
 end)
 RegisterLoadMapPostHook(function() actorCache = {} end)
@@ -164,29 +169,52 @@ local INC_PATH = "/Game/Gameplay/CarGarage/Stations/PartIncubator/BP_Garage_Part
 local function readIncubator(inc)
     local dOpen, fxAct, done = false, false, true
     pcall(function()
+        -- DoorOpen in BP_Garage_PartIncubator_01 only flips AFTER OpenTimeline/CloseTimeline finishes!
+        -- Read playing timelines first so mid-animation syncs NEVER report the stale opposite door state.
         dOpen = inc.DoorOpen and true or false
+        if live(inc.CloseTimeline) and inc.CloseTimeline:IsPlaying() then
+            dOpen = false
+        elseif live(inc.OpenTimeline) and inc.OpenTimeline:IsPlaying() then
+            dOpen = true
+        end
         fxAct = inc.HealingFxActive and true or false
         done = inc.DoneHealing and true or false
     end)
     return dOpen, fxAct, done
 end
 
-local function hostSyncIncubator(force)
+local function hostSyncIncubator(force, confirmed)
     local inc = firstLive("BP_Garage_PartIncubator_01_C")
     if not live(inc) then return end
     local dOpen, fxAct, done = readIncubator(inc)
-    local msg = string.format("%d|%d|%d", dOpen and 1 or 0, fxAct and 1 or 0, done and 1 or 0)
+    local base = string.format("%d|%d|%d", dOpen and 1 or 0, fxAct and 1 or 0, done and 1 or 0)
     local now = os.clock()
-    if force or msg ~= lastIncSent or now - lastIncAt > 3.0 then
-        lastIncSent, lastIncAt = msg, now
-        net.toGuests("g.st.inc", msg)
+    if force or confirmed or base ~= lastIncSent or now - lastIncAt > 3.0 then
+        lastIncSent, lastIncAt = base, now
+        net.toGuests("g.st.inc", confirmed and (base .. "|1") or base)
+    end
+end
+
+-- Called immediately by storage.lua when I:PartsLocker.Incubator.1 updates over the network (0 ms lag!)
+function M.onIncubatorContainerChanged()
+    if not safety.active() then return end
+    local inc = firstLive("BP_Garage_PartIncubator_01_C")
+    if not live(inc) then return end
+    pcall(function() inc:CheckHealthState() end)
+    if common.netMode() == "listen" and #net.guests() > 0 then
+        pcall(hostSyncIncubator, true, true)
     end
 end
 
 net.on("g.st.inc", function(_, data)
     if not safety.guest() then return end
-    local dStr, fStr, dnStr = data:match("^([01])|([01])|([01])$")
+    local dStr, fStr, dnStr, confStr = data:match("^([01])|([01])|([01])|?([01]?)$")
     if not dStr then return end
+    local confirmed = confStr == "1"
+    -- While Guest just placed/removed an item in Matter Regenerator, ignore stale periodic Host snapshots
+    -- until Host confirms CheckHealthState() (prevents door closing -> reopening -> closing bounce!)
+    if not confirmed and os.clock() < guestIncGraceUntil then return end
+    if confirmed then guestIncGraceUntil = 0 end
     local wantOpen, wantFx, wantDone = dStr == "1", fStr == "1", dnStr == "1"
     local inc = firstLive("BP_Garage_PartIncubator_01_C")
     if not live(inc) then return end
@@ -194,12 +222,18 @@ net.on("g.st.inc", function(_, data)
     pcall(function()
         inc.DoneHealing = wantDone
         local curOpen, curFx = readIncubator(inc)
+        local closing = live(inc.CloseTimeline) and inc.CloseTimeline:IsPlaying()
+        local opening = live(inc.OpenTimeline) and inc.OpenTimeline:IsPlaying()
         if wantOpen ~= curOpen then
-            if wantOpen then inc:OpenDoor() else inc:CloseDoor() end
+            if wantOpen and not opening then
+                inc:OpenDoor()
+            elseif not wantOpen and not closing then
+                inc:CloseDoor()
+            end
         end
         if wantFx ~= curFx then
             if wantFx then
-                inc:HealingFxStart()
+                if not closing then inc:HealingFxStart() end
             else
                 inc:HealingFxStop()
                 inc:toggleRecordingLight(false)
@@ -234,14 +268,17 @@ end)
 -- Guest closed Matter Regenerator UI after placing/removing items -> re-evaluate health & healing state on Host
 net.on("g.st.inccheck", function()
     if not safety.active() or common.netMode() ~= "listen" then return end
-    common.defer(300, function()
+    local function evalAndConfirm(confirmNow)
         if not safety.active() or common.netMode() ~= "listen" then return end
         local inc = firstLive("BP_Garage_PartIncubator_01_C")
         if live(inc) then
             pcall(function() inc:CheckHealthState() end)
-            pcall(hostSyncIncubator, true)
+            if confirmNow then pcall(hostSyncIncubator, true, true) end
         end
-    end)
+    end
+    -- Wait for storage.lua's 50ms delta + RTT to land, then evaluate & confirm cleanly
+    common.defer(160, function() evalAndConfirm(false) end)
+    common.defer(420, function() evalAndConfirm(true) end)
 end)
 
 -- ====================================================================================================================
@@ -250,9 +287,21 @@ end)
 
 local SHRED_PATH = "/Game/Gameplay/CarGarage/Stations/PartShredder/BP_Garage_PartShredder.BP_Garage_PartShredder_C"
 local SHRED_STOP_SFX = "/Game/WwiseAudio/Events/Garage/Stations/ItemBreaker/sfx_station_itemBreaker_lp_stop.sfx_station_itemBreaker_lp_stop"
-local shredStopEv = nil
+local SHRED_SCAN_SFX = "/Game/WwiseAudio/Events/Garage/Stations/ItemBreaker/sfx_station_matterDeconstructorT2_scan.sfx_station_matterDeconstructorT2_scan"
+local shredStopEv, shredScanEv = nil, nil
 local hostWasShredding = false
 local guestShredSeq = 0
+local guestThrowUntil = 0
+local replayingShredThrow = false
+
+local function openShredderGate(sh)
+    if not live(sh) then return end
+    -- BP_Garage_PartShredder closes an internal Gate on OnTransactionEnd and ONLY re-opens it in OnDispenserEvent!
+    -- On Guest (where SmashedProducts is emptied so no duplicate scrap spawns), OnDispenserEvent never fires unless we call it!
+    pcall(function()
+        sh:BndEvt__BP_Garage_PartShredder_ItemDispenser_K2Node_ComponentBoundEvent_0_OnDispenserEvent__DelegateSignature()
+    end)
+end
 
 local function stopGuestShredder(sh)
     if not live(sh) then sh = firstLive("BP_Garage_PartShredder_C") end
@@ -260,10 +309,14 @@ local function stopGuestShredder(sh)
     local stMod = package.loaded.stations
     pcall(function()
         if live(sh.NormalizedTime) then sh.NormalizedTime:Stop() end
+        if live(sh.Timeline_1) then sh.Timeline_1:Stop() end
         for _, nm in ipairs({
             "NS_PartShedder_Activated_Loop", "NS_PartShedder_Activated_Loop1",
             "NS_PartShedder_Activated_Loop2", "NS_PartShedder_Activated_Loop3",
-            "NS_PartShedder_Activated_Loop4", "NS_Dissolve_Mesh",
+            "NS_PartShedder_Activated_Loop4", "NS_PartShedder_Activated_Loop5",
+            "NS_PartShedder_Activated_Loop6", "NS_PartShedder_Activated_Loop7",
+            "NS_PartShedder_Activated_Loop8", "NS_PartShedder_Activated_Loop9",
+            "NS_Dissolve_Mesh",
         }) do
             local nc = sh[nm]
             if live(nc) then
@@ -271,11 +324,18 @@ local function stopGuestShredder(sh)
                 pcall(function() nc:Deactivate() end)
             end
         end
+        if live(sh.CoverMesh) then
+            pcall(function() sh.CoverMesh:K2_DestroyComponent(sh) end)
+            sh.CoverMesh = nil
+        end
         if live(sh.ShreddedItemMesh) then
             sh.ShreddedItemMesh:SetStaticMesh(nil)
-            sh.ShreddedItemMesh:SetVisibility(false, false)
+            sh.ShreddedItemMesh:SetVisibility(true, false)
         end
-        if live(sh.EffectLight) then sh.EffectLight:SetIntensityScale(0.0) end
+        if live(sh.EffectLight) then
+            pcall(function() sh.EffectLight:SetIntensity(0.0) end)
+            pcall(function() sh.EffectLight:SetIntensityScale(1.0) end)
+        end
         local ak = sh["Ak Component"]
         if live(ak) then
             if not live(shredStopEv) then
@@ -287,9 +347,103 @@ local function stopGuestShredder(sh)
         end
         sh.IsShredding = false
         sh.thrown = false
+        openShredderGate(sh)
     end)
     if stMod then stMod.shredVisualOnly = false end
 end
+
+local function findOrSpawnThrownActor(spec, x, y, z, pitch, yaw, roll)
+    local archPath = spec:match("^[^:]+")
+    -- Reuse an existing nearby world item of the same archetype (prevents stray item left on Host's floor!)
+    local best, bestD2 = nil, 420 * 420
+    for _, a in ipairs(FindAllOf("BP_WorldItem_C") or {}) do
+        if live(a) and not isTransient(a) and live(a.Instance) and live(a.Instance.Archetype) then
+            if ids.path(a.Instance.Archetype) == archPath then
+                local okL, l = pcall(function() return a:K2_GetActorLocation() end)
+                if okL and l then
+                    local d2 = (l.X - x)^2 + (l.Y - y)^2 + (l.Z - z)^2
+                    if d2 < bestD2 then best, bestD2 = a, d2 end
+                end
+            end
+        end
+    end
+    if live(best) then
+        pcall(function()
+            best:K2_SetActorLocationAndRotation({ X = x, Y = y, Z = z }, { Pitch = pitch, Yaw = yaw, Roll = roll }, false, {}, true)
+        end)
+        return best
+    end
+    local lib = StaticFindObject("/Script/PenDriverInventory.Default__InventoryBlueprintLibrary")
+    local arch = ids.archetype(archPath)
+    local sys = ids.system()
+    if not (live(lib) and live(arch) and live(sys)) then return nil end
+    local inst = lib:CreateItemInstance(UEHelpers.GetWorld(), arch, 0)
+    if not live(inst) then return nil end
+    ids.setProps(inst, spec)
+    local kml = UEHelpers.GetKismetMathLibrary()
+    local xf = kml:MakeTransform({ X = x, Y = y, Z = z }, { Pitch = pitch, Yaw = yaw, Roll = roll }, { X = 1, Y = 1, Z = 1 })
+    local okS, actor = pcall(function() return sys:SpawnItemInstanceActor(UEHelpers.GetWorld(), xf, inst, 0) end)
+    return (okS and live(actor)) and actor or nil
+end
+
+-- T2 Matter Deconstructor Throw-into-Hoop native grab/levitation/hologram sync (BOTH Host->Guest AND Guest->Host!)
+net.on("g.st.shredthrow", function(pc, data)
+    if not safety.active() or type(data) ~= "string" then return end
+    local spec, xS, yS, zS, pS, yawS, rS = data:match("^([^|]+)|([%-%.%d]+)|([%-%.%d]+)|([%-%.%d]+)|([%-%.%d]+)|([%-%.%d]+)|([%-%.%d]+)$")
+    local x, y, z, p, yaw, r = tonumber(xS), tonumber(yS), tonumber(zS), tonumber(pS), tonumber(yawS), tonumber(rS)
+    if not (spec and x and y and z and p and yaw and r) then return end
+    local sh = firstLive("BP_Garage_PartShredder_C")
+    local stMod = package.loaded.stations
+    if not live(sh) then return end
+
+    local isHost = common.netMode() == "listen"
+    if not isHost and not safety.guest() then return end
+
+    local worldActor = findOrSpawnThrownActor(spec, x, y, z, p, yaw, r)
+    if not live(worldActor) then return end
+
+    if isHost then
+        if stMod then
+            stMod.shredSourcePC = pc
+            common.defer(9000, function() if stMod.shredSourcePC == pc then stMod.shredSourcePC = nil end end)
+        end
+        -- Relay native throw animation to any 3rd/4th guests immediately!
+        for _, g in ipairs(net.guests()) do
+            if not pc or g:GetAddress() ~= pc:GetAddress() then
+                pcall(net.toGuest, g, "g.st.shredthrow", data)
+            end
+        end
+    else
+        guestShredSeq = guestShredSeq + 1
+        guestThrowUntil = os.clock() + 4.0
+        if sh.IsShredding then stopGuestShredder(sh) else openShredderGate(sh) end
+        if stMod then stMod.shredVisualOnly = true end
+    end
+
+    replayingShredThrow = true
+    pcall(function()
+        if live(sh.ShreddedItemMesh) then sh.ShreddedItemMesh:SetVisibility(true, false) end
+        if live(sh.EffectLight) then pcall(function() sh.EffectLight:SetIntensityScale(1.0) end) end
+        sh.overlappedActor = worldActor
+        sh.thrown = true
+        sh:setupTempMeshDisolve()
+        if live(sh.Timeline_1) then
+            sh.Timeline_1:SetPlayRate(0.8)
+            sh.Timeline_1:PlayFromStart()
+        end
+        if live(sh.SFXPosition) then
+            local ak = StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics")
+            if not live(shredScanEv) then
+                shredScanEv = StaticFindObject(SHRED_SCAN_SFX)
+                if not live(shredScanEv) then pcall(LoadAsset, SHRED_SCAN_SFX); shredScanEv = StaticFindObject(SHRED_SCAN_SFX) end
+            end
+            if live(ak) and live(shredScanEv) then
+                ak:PostEventAtLocation(shredScanEv, sh.SFXPosition:K2_GetComponentLocation(), { Pitch = 0, Yaw = 0, Roll = 0 }, "", sh)
+            end
+        end
+    end)
+    replayingShredThrow = false
+end)
 
 net.on("g.st.shredfx", function(_, data)
     if not safety.guest() or not data or data == "" then return end
@@ -299,20 +453,31 @@ net.on("g.st.shredfx", function(_, data)
     local sh = firstLive("BP_Garage_PartShredder_C")
     local stMod = package.loaded.stations
     if not (live(sh) and live(sh.BP_InventoryContainerComponent) and stMod) then return end
+
+    -- If Guest is ALREADY running the native T2 throw-catch animation from g.st.shredthrow, only sync dissolve playRate!
+    if os.clock() < guestThrowUntil then
+        if hostRate and hostRate > 0.02 and hostRate < 5.0 and live(sh.NormalizedTime) then
+            pcall(function() sh.NormalizedTime:SetPlayRate(hostRate) end)
+        end
+        return
+    end
+
     local lib = StaticFindObject("/Script/PenDriverInventory.Default__InventoryBlueprintLibrary")
     local arch = ids.asset(archPath)
     if not (live(lib) and live(arch)) then return end
     guestShredSeq = guestShredSeq + 1
     local mySeq = guestShredSeq
     pcall(function()
-        if sh.IsShredding then stopGuestShredder(sh) end
+        if sh.IsShredding then stopGuestShredder(sh) else openShredderGate(sh) end
+        -- Restore visibility & light scale in case a previous stop hid them
+        if live(sh.ShreddedItemMesh) then sh.ShreddedItemMesh:SetVisibility(true, false) end
+        if live(sh.EffectLight) then pcall(function() sh.EffectLight:SetIntensityScale(1.0) end) end
         stMod.shredVisualOnly = true
         sh.thrown = false
         local inst = lib:CreateItemInstance(UEHelpers.GetWorld(), arch, 0)
         if live(inst) then
             local r = {}
             sh.BP_InventoryContainerComponent:AddItem(inst, r)
-            -- Resolve the real UItemContainer* expected by OnTransactionEnd (exact path via ids.bfl())
             local cont = nil
             local bfl = ids.bfl()
             if live(bfl) and live(sh.Instance) then
@@ -321,21 +486,32 @@ net.on("g.st.shredfx", function(_, data)
                 cont = o.Container
             end
             sh:OnTransactionEnd(live(cont) and cont or sh.BP_InventoryContainerComponent)
-            -- Match Host's NormalizedTime playRate (since Guest emptied SmashedProducts, otherwise Guest finishes 5x too fast!)
             if hostRate and hostRate > 0.02 and hostRate < 5.0 and live(sh.NormalizedTime) then
                 pcall(function() sh.NormalizedTime:SetPlayRate(hostRate) end)
             end
         end
-        local durMs = (hostRate and hostRate > 0.02) and math.min(18000, math.floor((1.0 / hostRate) * 1000) + 800) or 7000
+        local durMs = (hostRate and hostRate > 0.02) and math.min(18000, math.floor((1.0 / hostRate) * 1000) + 1200) or 7000
         common.defer(durMs, function()
             if guestShredSeq == mySeq and safety.guest() then stopGuestShredder(sh) end
         end)
     end)
 end)
 
+-- Match Host's exact dissolve playRate on the Guest who threw/placed the item (since Guest's SmashedProducts was emptied!)
+net.on("g.st.shredrate", function(_, data)
+    if not safety.guest() then return end
+    local hostRate = tonumber(data)
+    if not (hostRate and hostRate > 0.02 and hostRate < 5.0) then return end
+    local sh = firstLive("BP_Garage_PartShredder_C")
+    if live(sh) and live(sh.NormalizedTime) then
+        pcall(function() sh.NormalizedTime:SetPlayRate(hostRate) end)
+    end
+end)
+
 net.on("g.st.shredend", function()
     if not safety.guest() then return end
     guestShredSeq = guestShredSeq + 1
+    guestThrowUntil = 0
     stopGuestShredder(nil)
 end)
 
@@ -539,13 +715,13 @@ local function ensureHooks()
 
     -- 2. Matter Regenerator hooks (Host authoritative + piano kicks bidirectional)
     if live(firstLive("BP_Garage_PartIncubator_01_C")) then
-        for _, fn in ipairs({ "OpenDoor", "CloseDoor", "HealingFxStart", "HealingFxStop", "CheckHealthState" }) do
+        for _, fn in ipairs({ "OpenDoor", "CloseDoor", "OpenTimeline__FinishedFunc", "CloseTimeline__FinishedFunc", "HealingFxStart", "HealingFxStop", "CheckHealthState" }) do
             local full = INC_PATH .. ":" .. fn
             if not hooked[full] and StaticFindObject(full):IsValid() then
                 hooked[full] = true
                 pcall(RegisterHook, full, function()
                     if not safety.active() or replaying or common.netMode() ~= "listen" or #net.guests() == 0 then return end
-                    common.defer(80, function() pcall(hostSyncIncubator, true) end)
+                    common.defer(50, function() pcall(hostSyncIncubator, true, false) end)
                 end)
             end
         end
@@ -554,6 +730,7 @@ local function ensureHooks()
             hooked[incTxFn] = true
             pcall(RegisterHook, incTxFn, function()
                 if not safety.guest() or replaying then return end
+                guestIncGraceUntil = os.clock() + 1.8
                 net.toHost("g.st.inccheck", "1")
             end)
         end
@@ -574,7 +751,48 @@ local function ensureHooks()
         end
     end
 
-    -- 3. Matter Deconstructor (Part Shredder) Host -> Guest full visual dissolve replay + clean end sync
+    -- 3. Matter Deconstructor (Part Shredder): T2 Throw-into-Hoop grab sync (BOTH ways) + dissolve rate & clean end sync
+    local shThrowFn = SHRED_PATH .. ":setupTempMeshDisolve"
+    if not hooked[shThrowFn] and live(firstLive("BP_Garage_PartShredder_C")) and StaticFindObject(shThrowFn):IsValid() then
+        hooked[shThrowFn] = true
+        pcall(RegisterHook, shThrowFn, function(self)
+            if not safety.active() or replayingShredThrow then return end
+            local sh = self:get()
+            if not live(sh) then return end
+            local ovA = sh.overlappedActor
+            if not (live(ovA) and live(ovA.Instance)) then return end
+            local spec = ids.spec(ovA.Instance)
+            if not spec or spec == "" then return end
+            local loc, rot = nil, nil
+            pcall(function()
+                local smc = ovA:GetComponentByClass(StaticFindObject("/Script/Engine.StaticMeshComponent"))
+                if live(smc) then
+                    loc = smc:K2_GetComponentLocation()
+                    rot = smc:K2_GetComponentRotation()
+                else
+                    loc = ovA:K2_GetActorLocation()
+                    rot = ovA:K2_GetActorRotation()
+                end
+            end)
+            if not (loc and rot) then return end
+            local payload = string.format("%s|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f", spec, loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll)
+            local stMod = package.loaded.stations
+            if common.netMode() == "listen" then
+                if #net.guests() == 0 then return end
+                local srcPC = stMod and stMod.shredSourcePC or nil
+                for _, g in ipairs(net.guests()) do
+                    if not srcPC or g:GetAddress() ~= srcPC:GetAddress() then
+                        pcall(net.toGuest, g, "g.st.shredthrow", payload)
+                    end
+                end
+            elseif safety.guest() then
+                if stMod and stMod.shredVisualOnly then return end
+                -- Tell Host immediately (0 ms) so Host catches & levitates the part in lockstep; suppress duplicate g.st.shred!
+                if stMod then stMod.suppressThrowUntil = os.clock() + 4.5 end
+                net.toHost("g.st.shredthrow", payload)
+            end
+        end)
+    end
     local shFn = SHRED_PATH .. ":ShredItem"
     if not hooked[shFn] and live(firstLive("BP_Garage_PartShredder_C")) and StaticFindObject(shFn):IsValid() then
         hooked[shFn] = true
@@ -600,7 +818,10 @@ local function ensureHooks()
                 end
                 local payload = string.format("%s|%.4f", archPath, rate)
                 for _, g in ipairs(net.guests()) do
-                    if not srcPC or g:GetAddress() ~= srcPC:GetAddress() then
+                    if srcPC and g:GetAddress() == srcPC:GetAddress() then
+                        -- Sync exact dissolve speed back to the Guest who initiated the shred!
+                        pcall(net.toGuest, g, "g.st.shredrate", string.format("%.4f", rate))
+                    else
                         pcall(net.toGuest, g, "g.st.shredfx", payload)
                     end
                 end

@@ -541,8 +541,14 @@ local function refQ(name)
     return {X=r[4],Y=r[5],Z=r[6],W=r[7]}
 end
 local function inverse(q) return {X=-q.X,Y=-q.Y,Z=-q.Z,W=q.W} end
+local kmlCache
+local function kml()
+    if not valid(kmlCache) then kmlCache = StaticFindObject("/Script/Engine.Default__KismetMathLibrary") end
+    return kmlCache
+end
+
 local function bendPair(skin, pivot, first, second, q1, q2)
-    local mathlib = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    local mathlib = kml()
     local base = skin:GetBoneTransformByName(FName(pivot), 1)
     local function set(name, offset, rot, parent)
         local tr = mathlib:ComposeTransforms({Translation=vecOf(offset),Rotation=rot,Scale3D=ID.Scale3D}, parent)
@@ -556,6 +562,242 @@ local function bendPair(skin, pivot, first, second, q1, q2)
     local start = set(first,toLocal(pos(first)),qmul(q1,a),base)
     local firstAxes = rotOf({table.unpack(REF[first],4,7)})
     set(second,applyT(firstAxes,sub(pos(second),pos(first))),qmul(inverse(a),qmul(q2,c)),start)
+end
+
+-- Grip targets are in the visible skeleton's component space (centimetres).
+-- The two links keep their rest lengths. Project the elbow down and out.
+local function plus(a,b) return {a[1]+b[1],a[2]+b[2],a[3]+b[3]} end
+local function times(a,s) return {a[1]*s,a[2]*s,a[3]*s} end
+local function dot(a,b) return a[1]*b[1]+a[2]*b[2]+a[3]*b[3] end
+local function xyz(a) return {a.X,a.Y,a.Z} end
+local function rotate(q,v) return apply(rotOf({q.X,q.Y,q.Z,q.W}),v) end
+local function align(a,b)
+    a,b=unit(a),unit(b)
+    local w=1+dot(a,b)
+    if w<1e-6 then
+        local v=math.abs(a[3])<.9 and {0,0,1} or {1,0,0}
+        return axisQ(unit(sub(v,times(a,dot(v,a)))),180)
+    end
+    local k=1/math.sqrt(2*w)
+    return {X=(a[2]*b[3]-a[3]*b[2])*k,Y=(a[3]*b[1]-a[1]*b[3])*k,Z=(a[1]*b[2]-a[2]*b[1])*k,W=w*k}
+end
+local forward,up={0,1,0},{0,0,1}
+-- Centre of the closed glove in hand_r local space, mirrored on hand_l.
+local PALM={-11.86,5.13,-1.38}
+local function wrist(sign,axis)
+    local a=unit(times({-.274,-.071,.959},sign))
+    local q=align(a,axis)
+    local function flat(v) return unit(sub(v,times(axis,dot(v,axis)))) end
+    return qmul(align(flat(rotate(q,{-sign,0,0})),flat(forward)),q)
+end
+local function reach(b,sign,target,axis,orientation)
+    local skin=b.skin
+    local side=sign==1 and "_r" or "_l"
+    local u,f,h="upperarm"..side,"lowerarm"..side,"hand"..side
+    local shoulder=xyz(skin:GetBoneTransformByName(FName(u),1).Translation)
+    local q=orientation or wrist(sign,axis)
+    local palm=rotate(q,times(PALM,sign))
+    local delta=sub(sub(target,palm),shoulder)
+    local len=math.sqrt(dot(delta,delta))
+    if len<.01 then return end
+    local dir=times(delta,1/len)
+    local arm,fore=sub(pos(f),pos(u)),sub(pos(h),pos(f))
+    local l1,l2=math.sqrt(dot(arm,arm)),math.sqrt(dot(fore,fore))
+    local d=math.max(6,math.min(len,l1+l2-.05))
+    local x=(l1*l1-l2*l2+d*d)/(2*d)
+    local pole={-.48*sign,-.15,-1}
+    local perp=sub(pole,times(dir,dot(pole,dir)))
+    if dot(perp,perp)<.0001 then perp={0,1,0} end
+    local elbow=plus(times(dir,x),times(unit(perp),math.sqrt(math.max(0,l1*l1-x*x))))
+    local hand=times(dir,d)
+    local function set(name,p,r)
+        skin:SetBoneTransformByName(FName(name),{Translation=vecOf(p),Rotation=r,Scale3D=ID.Scale3D},1)
+    end
+    set(u,shoulder,qmul(align(arm,elbow),refQ(u)))
+    set(f,plus(shoulder,elbow),qmul(align(fore,sub(hand,elbow)),refQ(f)))
+    local p=plus(shoulder,hand)
+    set(h,p,q)
+    for _,digit in ipairs({"index","middle","ring","pinky"}) do
+        for j=1,3 do
+            local bone=FName(digit.."_0"..j..side)
+            skin:ResetBoneTransformByName(bone)
+            if j>1 then
+                local t=skin:GetBoneTransformByName(bone,1)
+                set(digit.."_0"..j..side,xyz(t.Translation),qmul(axisQ(axis,-sign*(j==2 and 32 or 28)),t.Rotation))
+            end
+        end
+    end
+    return p,q
+end
+
+local function wheelTargets(b,now)
+    if not valid(b.drvCar) then return end
+    if not valid(b.wheel) or not b.wheel:IsVisible() then
+        if now<(b.nextWheel or 0) then return end
+        b.nextWheel=now+1
+        local function scan(actor)
+            for _,ref in ipairs(actor:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.StaticMeshComponent"))) do
+                local c=ref:get()
+                if valid(c) and c:IsVisible() and valid(c.StaticMesh) and c.StaticMesh:GetFName():ToString():find("SteeringWheel",1,true) then
+                    b.wheel=c
+                    return true
+                end
+            end
+        end
+        if not scan(b.drvCar) then
+            local attached={}
+            b.drvCar:GetAttachedActors(attached,true)
+            for _,e in ipairs(attached) do local a=e:get(); if valid(a) and scan(a) then break end end
+        end
+        if not valid(b.wheel) or not b.wheel:IsVisible() then return end
+    end
+    local k=kml()
+    local t=k:MakeRelativeTransform(b.wheel:K2_GetComponentToWorld(),b.skin:K2_GetComponentToWorld())
+    local bounds=b.wheel.StaticMesh:GetBounds()
+    local radius=math.min(bounds.BoxExtent.Y,bounds.BoxExtent.Z)-1.2
+    local center=xyz(k:TransformLocation(t,{X=bounds.Origin.X-bounds.BoxExtent.X+1.2,Y=bounds.Origin.Y,Z=bounds.Origin.Z}))
+    if not b.wlog then log("PT|wheel center %.1f %.1f %.1f",table.unpack(center)); b.wlog=true end
+    local right=rotate(t.Rotation,{0,1,0})
+    local tangent=rotate(t.Rotation,up)
+    if right[1]>0 then right=times(right,-1) end
+    if tangent[3]<0 then tangent=times(tangent,-1) end
+    for _,sign in ipairs({1,-1}) do
+        if sign==-1 or not b.gest then reach(b,sign,plus(center,times(right,radius*sign*t.Scale3D.Y)),tangent) end
+    end
+    return true
+end
+-- Main mesh grip centres in UE centimetres. X aims down the tool, Y points right.
+local grips={
+    scrap={{-15.5,-8,1},{20,-29,-12},{0,1,-.22},{0,-1,0}},
+    scrap2={{-15.5,-8,1},{20,-29,-12},{0,1,-.22},{0,-1,0}},
+    hammer={{-50,0,0},{-11,-54,-2},{.36,1,0}},
+    vac={{-1,10.4,38.6},{30,-58,-2},{.36,1,0},{.69,0,.724}},
+    heal={{-6,0,-5}},
+}
+-- Mesh-local contact (cm), pitch, and optional palm direction in body space.
+-- Two-handed items use a second mesh-local contact on the opposite edge.
+local staticGrips={
+    Unlocker_01={-3.9,0,50,189,yaw=270,axis={0,.156,.988}},
+    Flashlight_01={0,0,-7,81,axis={0,.988,.156}},
+    Flashlight_Camping_01={-13,.5,3,0,axis={0,.98,.2}},
+    BioLantern_01={0,0,69,0,axis={1,0,0},at={-31,39,133}},
+    Flare_01={0,0,-7.4,0},
+    BioFlare_01={0,0,-7,0},
+    FlareGun_01={-9.5,0,-6,0,axis={0,.39,.92}},
+    FlareGun_01_Bio={-9.5,0,-8,0,axis={0,.32,.95}},
+    ItemHarvester_Cutter_01={-11,0,-11,0,axis={0,.65,.76},at={-11,12,121},left={20,-1,-4},yaw=119},
+    ItemHarvester_Cutter_02={-4,0,-11,0,axis={0,.23,.97},at={-14,24,118},left={17,-7,1},yaw=109},
+    EvolutionWand_01={-18,-4,3,-78,axis={0,.21,.978},at={-28,41,108}},
+    MedPack_01={0,19,17,0,at={-19,37,115},left={0,-19,17}},
+    Meat_01={0,8,7.1,0},
+    SoupCan_01={0,5.5,10,0},
+    TunaCan_01={0,7.5,7.5,0},
+    SardineCan_01={0,8,7.3,0},
+    MRE_01={0,14,7,0,at={-14,40,113},left={0,-14,7}},
+}
+function M.contact(name)
+    return staticGrips[name:gsub("^SM_Tool_",""):gsub("^SM_",""):gsub("_World$","")]
+end
+function M.toolAnchor(char,path)
+    local b=bodies[char:GetFullName()]
+    local key=path:match("/SM_Tool_(.-)_World%.") or path:match("/SM_([^/%.]+)%.")
+    return b and b.skin and staticGrips[key] or nil
+end
+local function staticAxis(anchor)
+    return anchor and anchor.axis and unit(anchor.axis) or up
+end
+local function itemRotation(anchor)
+    return qmul(axisQ({1,0,0},-anchor[4]),axisQ(up,anchor.yaw or 90))
+end
+function M.pivot(anchor)
+    local rot=qmul(inverse(wrist(1,staticAxis(anchor))),itemRotation(anchor))
+    return {Rotation=rot,Translation=vecOf(sub(PALM,rotate(rot,anchor))),Scale3D=ID.Scale3D}
+end
+-- UE actor forward/right are +X/+Y. The survivor faces +Y, right is -X.
+function M.toolDelta(rest,pos,q,frame)
+    local basis=qmul(axisQ(up,90),frame)
+    local dr=qmul(q,inverse(rest))
+    return rotate(basis,sub(xyz(pos),rest)),qmul(qmul(basis,dr),inverse(basis))
+end
+
+local zero={0,0,0}
+local neutral={X=0,Y=0,Z=0,W=1}
+local function motionAt(b,now)
+    local p=b.motion
+    if not p then return zero,neutral end
+    local dt=now-p.at
+    if dt>.25 and not p.done then
+        -- A lost stop or interrupted montage must not leave the arm raised.
+        p={at=now,v=p.to,q=p.rot,to=zero,rot=neutral,done=true}
+        b.motion=p
+        dt=0
+    end
+    local t=math.min(1,dt/(p.done and .08 or .034))
+    if t>=1 then
+        if p.done then b.motion=nil end
+        return p.to,p.rot
+    end
+    local a,c=p.q,p.rot
+    local u=1-t
+    local w=(a.X*c.X+a.Y*c.Y+a.Z*c.Z+a.W*c.W)<0 and -t or t
+    local x,y,z,r=u*a.X+w*c.X,u*a.Y+w*c.Y,u*a.Z+w*c.Z,u*a.W+w*c.W
+    local k=1/math.sqrt(x*x+y*y+z*z+r*r)
+    return plus(times(p.v,u),times(p.to,t)),{X=x*k,Y=y*k,Z=z*k,W=r*k}
+end
+function M.toolPose(char,v,q)
+    local b=bodies[char:GetFullName()]
+    if not b or not b.anchor then return end
+    local now=os.clock()
+    local start,rot=motionAt(b,now)
+    b.motion={at=now,v=start,q=rot,to=v or zero,rot=q or neutral,done=not v}
+end
+local function holdStatic(b)
+    local a=b.anchor
+    local at=a and a.at or {-21,36,117}
+    local offset,rot=motionAt(b,os.clock())
+    at=plus(at,offset)
+    local axis=staticAxis(a)
+    reach(b,1,at,rotate(rot,axis),qmul(rot,wrist(1,axis)))
+    if a and a.left then
+        local left=a.leftAxis or up
+        local contact=plus(at,rotate(qmul(rot,itemRotation(a)),sub(a.left,a)))
+        reach(b,-1,contact,rotate(rot,left),qmul(rot,wrist(-1,left)))
+    end
+end
+local function holdTool(b)
+    local g=b.grip
+    if not g or not valid(g.actor) or not valid(g.mesh) then return false end
+    local k=kml()
+    local profile=grips[g.kind]
+    -- The BP origin includes the hidden first-person arms. Cancel the actual
+    -- body component's offset and rotation, retaining the world-size multiplier.
+    local localMesh=k:MakeRelativeTransform(g.mesh:K2_GetComponentToWorld(),g.actor:GetTransform())
+    local pitch=b.char:GetBaseAimRotation().Pitch
+    if pitch>180 then pitch=pitch-360 end
+    local lateral=(g.kind=="scrap" or g.kind=="scrap2") and -19 or 0
+    local rot=qmul(axisQ({1,0,0},math.max(-15,math.min(17,pitch*.5))),axisQ(up,90+lateral))
+    local function offset(v)
+        return rotate(rot,times({v[1]*localMesh.Scale3D.X,v[2]*localMesh.Scale3D.Y,v[3]*localMesh.Scale3D.Z},g.scale))
+    end
+    local span=profile[2] and offset(sub(profile[2],profile[1])) or {0,0,0}
+    local right={-math.min(30,math.max(13,span[1]*.5)),math.min(35,43-span[2]),123}
+    if g.kind=="scrap" or g.kind=="scrap2" then
+        -- Keep the engine away from the torso with the rear handle beside the hip.
+        right[1],right[3]=-29,130
+    end
+    if not g.logged then log("PT|grip %s %.2f span %.1f %.1f %.1f",g.kind,g.scale,table.unpack(span)); g.logged=true end
+    local p,q=reach(b,1,right,unit(rotate(rot,profile[4] or up)))
+    if not p then return false end
+    local origin=sub(plus(p,rotate(q,PALM)),offset(profile[1]))
+    local actorRot=qmul(rot,inverse(localMesh.Rotation))
+    local actorPos=sub(origin,rotate(actorRot,times(xyz(localMesh.Translation),g.scale)))
+    g.actor:K2_SetActorRelativeTransform({
+        Translation=vecOf(rotate(inverse(q),sub(actorPos,p))),Rotation=qmul(inverse(q),actorRot),
+        Scale3D={X=g.scale,Y=g.scale,Z=g.scale}},false,{},true)
+    if profile[2] then
+        reach(b,-1,plus(origin,offset(profile[2])),unit(rotate(rot,profile[3])))
+    end
+    return true
 end
 
 updateSkin = function(b, now)
@@ -575,8 +817,20 @@ updateSkin = function(b, now)
     if b.gest and now-b.gest.t0>=GESTURE_TIME then b.gest=nil end
     if b.drv or b.gest or (b.hold and b.sit == 0) then
         b.turns = {}
-        if b.drv then poseDriverArms(b)
-        elseif b.hold and b.sit == 0 then poseHoldArms(b) end
+        if b.drv then
+            if not wheelTargets(b,now) then poseDriverArms(b) end
+        elseif b.hold and b.sit == 0 and not b.gest and not holdTool(b) then
+            if b.hold=="one" then holdStatic(b)
+            elseif b.anchor then
+                local k=kml()
+                local t=k:MakeRelativeTransform(b.char:GetTransform(),skin:K2_GetComponentToWorld())
+                local a=b.anchor
+                for _,sign in ipairs({1,-1}) do
+                    local target=xyz(k:TransformLocation(t,{X=a.x,Y=sign*a.y,Z=a.z}))
+                    reach(b,sign,target,a.side and up or {-sign,0,0})
+                end
+            else poseHoldArms(b) end
+        end
         if b.gest then poseGesture(b,b.gest.kind,now-b.gest.t0) end
         for _,side in ipairs({"_l","_r"}) do
             local u,f = "upperarm"..side,"lowerarm"..side
@@ -682,7 +936,12 @@ end
 function M.drive(char, on, car)
     local key = char:GetFullName()
     local b = bodies[key]
-    if b and b.skin then b.drv=on; b.drvCar=on and car or nil; return end
+    if b and b.skin then
+        if not on then b.wheel=nil; b.nextWheel=nil end
+        b.drv=on
+        b.drvCar=on and (car or carSeat(char)) or nil
+        return
+    end
     if not b or not b.armRig then return end
     local want = on and true or false
     if b.drv == want and (not want or b.drvCar == car) then return end
@@ -715,10 +974,10 @@ function M.gesture(char, kind)
 end
 
 -- Tool-holding arm pose on the skinned Rogue body ("one" | "two" | nil)
-function M.hold(char, mode)
+function M.hold(char, mode, grip, anchor)
     if not valid(char) then return end
     local b = bodies[char:GetFullName()]
-    if b and b.skin then b.hold = mode end
+    if b and b.skin then b.hold,b.grip,b.anchor,b.motion = mode,grip,anchor,nil end
 end
 
 -- Attach tools to the same visible wrist during gestures and steering.

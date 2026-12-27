@@ -81,14 +81,43 @@ return function(ctx)
 
     RegisterLoadMapPreHook(function() cosmeticBindings = {} end)
 
+    -- The story upgrade has its own slot, still in front of the passenger.
+    -- Match the cooked ARC slot displacement only on the installed mesh.
+    local function cabin(car)
+        for _,part in ipairs(FindAllOf("BP_CarPart_Cosmetic_Antenna_Base_C") or {}) do
+            if valid(part) and same(part:GetAttachParentActor(),car) then
+                local body=part.AntenaeDummyActor
+                if valid(body) and valid(body.StaticMesh) and body.StaticMesh:GetFName():ToString()=="Cube" and body:IsVisible() then
+                    body:SetVisibility(false,false)
+                end
+            end
+        end
+        for _,part in ipairs(FindAllOf("BP_Attach_GoldenGobbler_C") or {}) do
+            if valid(part) and same(part:GetAttachParentActor(),car) then
+                local mesh=part.MainMesh
+                if valid(mesh) and valid(mesh.StaticMesh) and valid(mesh.AttachParent) then
+                    local k=ctx.kml()
+                    local t=k:MakeRelativeTransform(mesh:K2_GetComponentToWorld(),car:GetTransform())
+                    local center=k:TransformLocation(t,mesh.StaticMesh:GetBounds().Origin)
+                    if center.X>35 and center.X<60 and center.Y>40 and center.Y<60 then
+                        local v=t.Translation
+                        local w=k:TransformLocation(car:GetTransform(),vec(v.X-80,v.Y-40.25,v.Z+46))
+                        mesh:K2_SetWorldLocation(w,false,{},true)
+                    end
+                end
+            end
+        end
+    end
+
     -- Bind cosmetic constraints to Chassis on the client and keep them physical.
     LoopInGameThreadWithDelay(1000, function()
         local mode = common.netMode()
         if mode ~= "client" and mode ~= "listen" then return end
         ensureBobbleHook()
-        if mode ~= "client" then return end
-        local car = theCar(false)
+        local car = theCar(mode=="listen")
         if not car or not valid(car.Chassis) then return end
+        cabin(car)
+        if mode ~= "client" then return end
         for _, entry in ipairs({
             { "BP_CarPart_Cosmetic_Bobble_Base_C", "PhysicsConstraint", "BobbleTop" },
             { "BP_CarPart_Hanging_Base_C", "PhysicsConstraint_Tree", "HangingMesh" },

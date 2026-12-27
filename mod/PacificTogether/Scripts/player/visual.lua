@@ -231,11 +231,13 @@ local function state(o)
     return table.concat(t, ";")
 end
 local NONE = FName("None")
-local SKIP_PARENTS = { "^BP_Template_", "^BP_PlayerCarNew", "^BP_WorldItem", "^BP_Base_Hazard", "^BP_Lootable_", "^BP_Container_", "^BP_CarPart_" }
+local SKIP_PARENTS = { "^BP_Template_", "^BP_PlayerCarNew", "^BP_WorldItem", "^BP_Base_Hazard", "^BP_Lootable_", "^BP_Container_", "^BP_CarPart_", "^PDP_MainCharacter", "^BP_Attach_", "^BP_Tool_", "^BP_BaseHand" }
 local function skipParent(cn)
     for _, pat in ipairs(SKIP_PARENTS) do if cn:find(pat) then return true end end
 end
 local function smaLine(o, name)
+    local handsMod = package.loaded.hands
+    if handsMod and handsMod.isMirrorActor and handsMod.isMirrorActor(o) then return end
     local sm = o.StaticMeshComponent
     if not live(sm) then return end
     -- Skip ONLY actors actively simulating physics (loose debris). Dynamically spawned roadblocks & prefabs
@@ -246,8 +248,14 @@ local function smaLine(o, name)
     if not sm:IsVisible() and sm:GetCollisionEnabled() == 0 then return end
     local mesh = sm.StaticMesh
     if not (mesh and mesh:IsValid()) then return end
+    -- Walk up attach-parent chain (covers both hand mirrors on PDP_MainCharacter and multi-part sub-meshes!)
     local par = o:GetAttachParentActor()
-    if par and par:IsValid() and skipParent(par:GetClass():GetFName():ToString()) then return end
+    for _ = 1, 4 do
+        if not (par and par:IsValid()) then break end
+        if handsMod and handsMod.isMirrorActor and handsMod.isMirrorActor(par) then return end
+        if skipParent(par:GetClass():GetFName():ToString()) then return end
+        par = par:GetAttachParentActor()
+    end
     local ov = {}
     local def = mesh.StaticMaterials
     for i = 0, sm:GetNumMaterials() - 1 do

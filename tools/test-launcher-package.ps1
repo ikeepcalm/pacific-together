@@ -26,13 +26,12 @@ New-Item -ItemType Directory -Force $gameBin | Out-Null
 Copy-Item -LiteralPath $GameExe -Destination "$gameBin\PenDriverPro-Win64-Shipping.exe"
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$cache\install.ps1" -GameDir $game
 if ($LASTEXITCODE) { throw 'isolated installation failed' }
-$module = Join-Path $gameBin 'ue4ss\Mods\PacificTogether\Scripts\worldclock.lua'
+$module = Join-Path $gameBin 'ue4ss\Mods\PacificTogether\Scripts\world\worldclock.lua'
 Check (Test-Path $module) 'mod installs into the isolated copy'
-foreach ($pak in 'PT_Coop_P.pak', 'PT_Multiplayer_P.pak') {
-    $installedPak = Join-Path $game "PenDriverPro\Content\Paks\~mods\$pak"
-    Check (Test-Path -LiteralPath $installedPak) "installer placed $pak in ~mods"
-    Check ((Get-FileHash -LiteralPath $installedPak).Hash -eq (Get-FileHash -LiteralPath "$cache\paks\$pak").Hash) "installed $pak matches bundled file"
-}
+$installedPak = Join-Path $game 'PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak'
+Check (Test-Path -LiteralPath $installedPak) 'installer placed PT_Coop_P.pak in ~mods'
+Check ((Get-FileHash -LiteralPath $installedPak).Hash -eq (Get-FileHash -LiteralPath "$cache\paks\PT_Coop_P.pak").Hash) 'installed PT_Coop_P.pak matches bundled file'
+Check (!(Test-Path -LiteralPath (Join-Path $game 'PenDriverPro\Content\Paks\~mods\PT_Multiplayer_P.pak'))) 'legacy PT_Multiplayer_P.pak not left behind'
 $otherMod = Join-Path $gameBin 'ue4ss\Mods\ExampleMod'
 $otherPak = Join-Path $game 'PenDriverPro\Content\Paks\~mods\ExampleMod.pak'
 $config = Join-Path $gameBin 'ue4ss\UE4SS-settings.ini'
