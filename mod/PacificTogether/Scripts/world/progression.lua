@@ -648,26 +648,143 @@ end
 
 local lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
 local hadGuestSession = false
-RegisterLoadMapPreHook(function() lbBatch = nil end)
+local function resetGuestSaveState()
+    local wiped = {}
+    local sm = FindFirstOf("BP_StatusEffectManager_C")
+    local im = FindFirstOf("BP_InventoryManager_C")
+    if valid(im) then
+        -- 1) Wipe ALL garage station upgrades + their status effects (prevents CarRepairer/Incubator/Shredder leaking into next save!)
+        pcall(function()
+            local gs = im.Inventory_GarageStations
+            if valid(gs) then
+                if valid(sm) then
+                    for i = 0, gs:GetNumSlots() - 1 do
+                        local sl = gs:GetSlot(i)
+                        local it = valid(sl) and sl:GetItem(0)
+                        if valid(it) then
+                            local efList = sm:GetStatusEffects(it)
+                            if efList then
+                                for j = 1, #efList do
+                                    local ef = efList[j]:get()
+                                    if valid(ef) then pcall(sm.RemoveStatusEffect, sm, ef) end
+                                end
+                            end
+                        end
+                    end
+                end
+                gs:Empty()
+                wiped[#wiped + 1] = "garageStations"
+            end
+        end)
+        -- 2) Wipe player/hand/trunk/garage containers
+        for _, cname in ipairs({ "Inventory_Player", "Inventory_PlayerHand", "Inventory_Trunk", "Inventory_GarageTransfer" }) do
+            pcall(function()
+                local c = im[cname]
+                if valid(c) then c:Empty() end
+            end)
+        end
+        pcall(function()
+            im.Inventories_Garage:ForEach(function(_, v)
+                local c = v:get()
+                if valid(c) then pcall(c.Empty, c) end
+            end)
+        end)
+        -- 3) Wipe car equipped items & their status effects (paint, decals, damaged/upgraded parts)
+        pcall(function()
+            local ce = im.Inventory_CarEquip
+            if valid(ce) then
+                ce.Slots:ForEach(function(_, e)
+                    local sl = e:get()
+                    if valid(sl) then
+                        local it = sl:GetItem(0)
+                        if valid(it) and valid(sm) then
+                            local efList = sm:GetStatusEffects(it)
+                            if efList then
+                                for j = 1, #efList do
+                                    local ef = efList[j]:get()
+                                    if valid(ef) then pcall(sm.RemoveStatusEffect, sm, ef) end
+                                end
+                            end
+                        end
+                        pcall(sl.RemoveAllItems, sl, {})
+                    end
+                end)
+                wiped[#wiped + 1] = "carEquip"
+            end
+        end)
+        -- 4) Wipe research/recipe unlock graph & currencies
+        pcall(function()
+            local g = im.UnlockState
+            if valid(g) then
+                pcall(g.Reset, g)
+                pcall(function() g.UnlockedNodes:Empty() end)
+                pcall(function() g.PurchasedNodes:Empty() end)
+                wiped[#wiped + 1] = "unlocks"
+            end
+            pcall(im.ClearRecipeCache, im)
+            pcall(function() im.CurrencyTable:Empty() end)
+        end)
+    end
+    -- 5) Wipe character upgrades (8-slot hotbar -> 4, T3 backpack -> T1, armor/gloves)
+    local c = mcm()
+    if c then
+        pcall(function()
+            c.PlayerUpgradesUnlocked:Empty()
+            c:RebuildPlayerUpgrades()
+            wiped[#wiped + 1] = "playerUpgrades"
+        end)
+    end
+    -- 6) Wipe GlobalWhiteboard & LogBook
+    local m = pm()
+    if m then
+        pcall(function()
+            local wb = m.GlobalWhiteboard
+            if valid(wb) then
+                local tags = {}
+                wb.Entries:ForEach(function(k) tags[#tags + 1] = k:get().TagName:ToString() end)
+                for _, tag in ipairs(tags) do pcall(wb.ClearTag, wb, { TagName = FName(tag) }) end
+                if #tags > 0 then wiped[#wiped + 1] = "wb(" .. #tags .. ")" end
+            end
+        end)
+        pcall(function()
+            local lb = m.LogBook
+            if valid(lb) then
+                pcall(lb.Reset, lb)
+                pcall(lb.Clear, lb)
+                pcall(function() lb.Entries:Empty() end)
+                wiped[#wiped + 1] = "logbook"
+            end
+        end)
+    end
+    -- 7) Wipe QuestManager active + completed objectives/missions (prevents Q00 objectives from immediately completing!)
+    local qm = FindFirstOf("BP_QuestManager_C")
+    if valid(qm) then
+        pcall(function()
+            local drop = {}
+            local a = qm.ActiveObjectives
+            for i = 1, a:GetArrayNum() do
+                local s = a[i]
+                if valid(s.Objective) then drop[#drop + 1] = s.Objective end
+            end
+            for _, o in ipairs(drop) do pcall(qm.StopObjective, qm, o, false) end
+            pcall(function() qm.CompletedObjectives:Empty() end)
+            pcall(function() qm.CompletedMissions:Empty() end)
+            wiped[#wiped + 1] = "quests"
+        end)
+    end
+    log("PT|prog guest full save-state reset on RB_MainMenu (%s)", table.concat(wiped, ","))
+end
+RegisterLoadMapPreHook(function()
+    if safety.guest() then hadGuestSession = true end
+    lbBatch = nil
+end)
 RegisterLoadMapPostHook(function()
     lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
-    -- Clear guest-local WB.Statistics.* counters when returning to Main Menu so a fresh save starts clean.
+    -- Full clean-slate reset when Guest returns to Main Menu so two saves NEVER bleed into each other!
     local w = UEHelpers.GetWorld()
     if hadGuestSession and valid(w) and w:GetFName():ToString() == "RB_MainMenu" then
         hadGuestSession = false
-        local m = pm()
-        local wb = m and m.GlobalWhiteboard
-        if valid(wb) then
-            local stats = {}
-            pcall(function()
-                wb.Entries:ForEach(function(k)
-                    local tag = k:get().TagName:ToString()
-                    if tag:find("^WB%.Statistics%.") then stats[#stats + 1] = tag end
-                end)
-            end)
-            for _, tag in ipairs(stats) do pcall(wb.ClearTag, wb, { TagName = FName(tag) }) end
-            if #stats > 0 then log("PT|prog cleared %d stale guest WB.Statistics tags on menu", #stats) end
-        end
+        pcall(resetGuestSaveState)
     end
 end)
 local function applyLb(data)

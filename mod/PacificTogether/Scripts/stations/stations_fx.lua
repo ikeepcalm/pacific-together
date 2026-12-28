@@ -655,7 +655,7 @@ end)
 
 local SIMPLE_SPECS = {
     { cls = "BP_Garage_CarRepairer_C", path = "/Game/Gameplay/CarGarage/Stations/RepairStation/BP_Garage_CarRepairer.BP_Garage_CarRepairer_C",
-      fns = { "Healing FX On", "Healing FX Off", "FadeInRaysSFX", "FadeOutRaysSFX" } },
+      fns = { "Healing FX On", "Healing FX Off", "FadeInRaysSFX", "FadeOutRaysSFX" }, hostOnly = true },
     { cls = "BP_Garage_LuckyJunkHeap_C", path = "/Game/Gameplay/CarGarage/Stations/LuckHeap/BP_Garage_LuckyJunkHeap.BP_Garage_LuckyJunkHeap_C",
       fns = { "Start Chargeup", "SpawnItemFX", "FxWindDown" }, hasFloat = { ["Start Chargeup"] = true }, hostOnly = true },
     { cls = "BP_Garage_AutoStoreVacuum_C", path = "/Game/Gameplay/CarGarage/Stations/AutoStoreVacuum/BP_Garage_AutoStoreVacuum.BP_Garage_AutoStoreVacuum_C",
@@ -665,11 +665,15 @@ local SIMPLE_SPECS = {
     { cls = "BP_GarageTransferTube_C", path = "/Game/Gameplay/CarGarage/Stations/GarageTransferTube/BP_GarageTransferTube.BP_GarageTransferTube_C",
       fns = { "DoorOpen", "DoorClose", "StartLaunching" } },
 }
+local HOST_ONLY_STFX = {}
+for _, sp in ipairs(SIMPLE_SPECS) do if sp.hostOnly then HOST_ONLY_STFX[sp.cls] = true end end
 
 net.on("g.stfx", function(pc, data)
     if not safety.active() then return end
     local cls, fn, argStr = data:match("^([^|]+)|([^|]+)|(.*)$")
     if not (cls and fn) then return end
+    -- Never let a guest trigger host-authoritative station FX (e.g. ceiling CarRepairer green lightning rays!)
+    if common.netMode() == "listen" and HOST_ONLY_STFX[cls] then return end
     local a = firstLive(cls)
     if live(a) then
         replaying = true

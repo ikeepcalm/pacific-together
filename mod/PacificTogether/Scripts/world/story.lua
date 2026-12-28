@@ -50,33 +50,45 @@ end
 
 -- Block guest-local tutorial/guide VOs ("here is instability", "this is the zone", random radio VOs) so the guest
 -- ONLY plays dialogues mirrored from the host, and synchronize dialogue/radio VO skips BOTH ways (Host <-> Guest)!
-local dlgHooked, lastSkipSent = false, -99
+local dlgHooked, lastSkipSent, muteStopUntil, guestPlayingPath, lastGuestPlayAt = false, -99, 0, nil, -99
 local function onDialogueStopped()
     if applying or not (M.enabled and safety.active()) then return end
+    local now = os.clock()
     if safety.guest() then
-        local now = os.clock()
-        if now - lastSkipSent > 0.35 then
+        -- Ignore StopCurrentSequence called by line 0 of a blocked local PlaySequenceSet, or right when we started playing!
+        if now < muteStopUntil or now - lastGuestPlayAt < 0.5 then return end
+        if not guestPlayingPath then return end
+        if now - lastSkipSent > 0.5 then
             lastSkipSent = now
+            guestPlayingPath = nil
             net.toHost("g.story.skip", "")
             log("PT|story guest sent dialogue/radio VO skip")
         end
     elseif #net.guests() > 0 then
-        lastSay = nil
-        net.toGuests("g.story.say", "STOP")
+        if lastSay ~= nil then
+            lastSay = nil
+            net.toGuests("g.story.say", "STOP")
+        end
     end
 end
 local function hookDialogue()
     if dlgHooked or not dialogue() then return end
     local any = false
     for _, fn in ipairs({ "PlaySequence", "PlaySequenceSet", "QueueDialogueSequenceToPlay", "QueueSequenceSet" }) do
+        local isSet = (fn == "PlaySequenceSet")
         if pcall(RegisterHook, "/Game/Systems/Managers/BP_DialogueManager.BP_DialogueManager_C:" .. fn, function(self, a)
             if not applying and M.enabled and safety.active() and safety.guest() then
+                if isSet then muteStopUntil = os.clock() + 0.25 end
                 pcall(function() a:set(nil) end)
             end
         end) then any = true end
     end
-    pcall(RegisterHook, "/Script/PenDriverPro.BaseDialogueManager:StopCurrentSequence", onDialogueStopped)
+    -- Hook explicit Cancel Playing Sequence Set on both sides; StopCurrentSequence on host only (on guest, natural
+    -- dialogue end & PlaySequenceSet line 0 both invoke StopCurrentSequence and would falsely cut off host VOs!)
     pcall(RegisterHook, "/Game/Systems/Managers/BP_DialogueManager.BP_DialogueManager_C:Cancel Playing Sequence Set", onDialogueStopped)
+    pcall(RegisterHook, "/Script/PenDriverPro.BaseDialogueManager:StopCurrentSequence", function()
+        if not safety.guest() then onDialogueStopped() end
+    end)
     if any then dlgHooked = true; log("PT|story dialogue hooks registered") end
 end
 
@@ -249,9 +261,11 @@ local function dialogueTick()
         end
         return
     end
-    if seq == lastSay then return end
-    lastSay = seq
-    net.toGuests("g.story.say", string.format("%s\t%d", path(seq), seq.Priority))
+    -- Compare by string asset path! In UE4SS Lua, two UObject wrappers for the same object are NOT equal with ==.
+    local sp = path(seq)
+    if sp == lastSay then return end
+    lastSay = sp
+    net.toGuests("g.story.say", string.format("%s\t%d", sp, seq.Priority))
 end
 
 local lastSeq = {}
@@ -504,6 +518,7 @@ RegisterLoadMapPreHook(function()
     hostMask, hostDone, nextTaskReport = {}, { o = {}, m = {} }, {}
     pendingDone, queued, doneBatch = {}, {}, nil
     lastSay, lastSayAt, lastSeq, pendingScenes = nil, {}, {}, {}
+    guestPlayingPath, lastGuestPlayAt, muteStopUntil = nil, -99, 0
 end)
 
 local function syncPeers()
@@ -540,6 +555,7 @@ net.on("g.story.say", function(_, data)
         local d = dialogue()
         if not d then return end
         if data == "STOP" then
+            guestPlayingPath = nil
             applying = true
             if live(d.CurrentlyPlayingSequence) then
                 pcall(d.StopCurrentSequence, d)
@@ -553,10 +569,15 @@ net.on("g.story.say", function(_, data)
         local p, pr = data:match("^([^\t]+)\t(%d+)$")
         local seq = p and load(p)
         if not seq then return end
-        if d.CurrentlyPlayingSequence == seq or (lastSayAt[p] and os.clock() - lastSayAt[p] < 4) then return end
+        -- Compare by string asset path (UObject == UObject is false across UE4SS wrappers!)
+        local cur = d.CurrentlyPlayingSequence
+        if live(cur) and path(cur) == p then return end
+        if lastSayAt[p] and os.clock() - lastSayAt[p] < 6 then return end
         lastSayAt[p] = os.clock()
+        guestPlayingPath = p
+        lastGuestPlayAt = os.clock()
         applying = true
-        if live(d.CurrentlyPlayingSequence) then pcall(d.StopCurrentSequence, d) end
+        if live(cur) then pcall(d.StopCurrentSequence, d) end
         pcall(d.ClearDialogueSequenceQueue, d)
         d:PlaySequence(seq, tonumber(pr), nil)
         applying = false

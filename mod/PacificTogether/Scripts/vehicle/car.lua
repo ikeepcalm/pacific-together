@@ -170,6 +170,36 @@ local function readPart(c)
     end
     return h, f, b
 end
+local VD_BURN = "Burn_2_859FDB90451C36BA2BE1468D46D216D4"
+local VD_IMP  = "Impact_4_B885BEAA4EC53C0160CA52B674EFDAE2"
+local VD_RAD  = "Radiation_6_C36787CB450DBA31C89F229816150CE4"
+local function readVisDmg(hc)
+    if not valid(hc) then return nil end
+    local ok, out = pcall(function()
+        local t = {}
+        hc:GetVisualDamageValues(t)
+        return t.VisDamage
+    end)
+    if not (ok and out) then return nil end
+    local b, i, r = tonumber(out[VD_BURN]) or 0, tonumber(out[VD_IMP]) or 0, tonumber(out[VD_RAD]) or 0
+    return b, i, r
+end
+local function writeVisDmg(hc, b, i, r)
+    if not valid(hc) then return false end
+    local cb, ci, cr = readVisDmg(hc)
+    if cb and math.abs(cb - b) <= 0.01 and math.abs(ci - i) <= 0.01 and math.abs(cr - r) <= 0.01 then return false end
+    local ok = pcall(function()
+        hc:SetVisualDamageValues({ [VD_BURN] = b, [VD_IMP] = i, [VD_RAD] = r })
+        hc:UpdateDamageVisuals()
+    end)
+    return ok
+end
+local function parseVisDmg(s)
+    if not s or s == "" or s == "-" then return 0, 0, 0 end
+    local b, i, r = s:match("^([%d%.%-]+),([%d%.%-]+),([%d%.%-]+)$")
+    if not b then return 0, 0, 0 end
+    return tonumber(b) or 0, tonumber(i) or 0, tonumber(r) or 0
+end
 local function num(v) return v and string.format("%.1f", v) or "-" end
 
 function M.readInstProps(it)
@@ -301,9 +331,18 @@ local function sample(car, cm)
             local it = itemOf(slot)
             if it then
                 local name = slotName(slot)
-                local h, f, b
+                local h, f, b, vdStr
                 local m = manifestation(cm, name)
-                if m then h, f, b = readPart(propComps(m)) end
+                if m then
+                    local comps = propComps(m)
+                    h, f, b = readPart(comps)
+                    if comps and valid(comps.h) then
+                        local vb, vi, vr = readVisDmg(comps.h)
+                        if vb and (vb > 0.005 or vi > 0.005 or vr > 0.005) then
+                            vdStr = string.format("%.2f,%.2f,%.2f", vb, vi, vr)
+                        end
+                    end
+                end
                 if h == nil or f == nil or b == nil then
                     local ih, ifl, ib = M.readInstProps(it)
                     if h == nil then h = ih end
@@ -329,7 +368,7 @@ local function sample(car, cm)
                     end
                 end
                 n = n + 1
-                pl[#pl + 1] = string.format("P\t%s\t%s\t%s\t%s\t%s\t%s", name, archPath(it), num(h), num(f), num(b), seStr)
+                pl[#pl + 1] = string.format("P\t%s\t%s\t%s\t%s\t%s\t%s\t%s", name, archPath(it), num(h), num(f), num(b), seStr, vdStr or "-")
             end
         end)
         -- B: the slot boxes the host's game switched on. A rack attachment the host installed in the garage stayed without one
@@ -439,7 +478,7 @@ local function hostHooks()
     all = probe("/Game/Systems/Managers/BP_CarManager.BP_CarManager_C:EndHornHonk", function()
         if #net.guests() > 0 then net.toGuests("g.car.horn", "0") end
     end) and all
-    for _,fn in ipairs({'SetHealth','ModifyHealth'})do
+    for _,fn in ipairs({'SetHealth','ModifyHealth','SetVisualDamageValues','IncrementVisualDamageValues'})do
         all=probe(COMP..'BP_HealthComponent.BP_HealthComponent_C:'..fn,function(self)
             if common.netMode()~='listen' then return end
             local owner=self:get():GetOwner()
@@ -1404,8 +1443,8 @@ RegisterLoadMapPreHook(function() riding = nil end)
 -- Keep a short-lived target while the installed part's component is being created.
 local healthTargets = {}
 RegisterLoadMapPreHook(function() healthTargets = {} end)
-local function retryHealth(name, arch, value)
-    local target = { arch = arch, value = value, tries = 0 }
+local function retryHealth(name, arch, value, vd)
+    local target = { arch = arch, value = value, vd = vd, tries = 0 }
     healthTargets[name] = target
     local function retry()
         if healthTargets[name] ~= target or common.netMode() ~= "client" then return end
@@ -1418,24 +1457,29 @@ local function retryHealth(name, arch, value)
         end) end
         if item and archPath(item) ~= arch then healthTargets[name] = nil; return end
         if not M.slotHeld(name) and item and cm then
-            M.writeInstProps(item, value, nil, nil)
+            if value ~= nil then M.writeInstProps(item, value, nil, nil) end
             local m = manifestation(cm, name)
             local c = m and propComps(m)
             if m and not (c and valid(c.h)) then
                 compCache[m:GetAddress()] = nil
                 c = propComps(m)
             end
-            local h = c and readPart(c)
-            if h and math.abs(h - value) <= 0.05 then
-                pcall(function() if valid(c.h) then c.h:UpdateDamageVisuals() end end)
-                pcall(function() cm:UpdateAggregateHealth() end)
-                healthTargets[name] = nil
-                return
-            end
             if c and valid(c.h) then
-                pcall(function() c.h:SetHealth(value) end)
-                pcall(function() c.h:UpdateDamageVisuals() end)
+                local h = readPart(c)
+                if value ~= nil and (not h or math.abs(h - value) > 0.05) then
+                    pcall(function() c.h:SetHealth(value) end)
+                end
+                if vd then
+                    writeVisDmg(c.h, vd[1], vd[2], vd[3])
+                else
+                    pcall(function() c.h:UpdateDamageVisuals() end)
+                end
                 pcall(function() cm:UpdateAggregateHealth() end)
+                local hNow = readPart(c)
+                if value == nil or (hNow and math.abs(hNow - value) <= 0.05) then
+                    healthTargets[name] = nil
+                    return
+                end
             end
         end
         if target.tries < 16 then common.defer(250, retry) else healthTargets[name] = nil end
@@ -1502,7 +1546,8 @@ local function applyState(data)
             local f = {}
             for x in (pbLines[i] .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = x end
             if f[1] == "P" then
-                parts[f[2]] = { arch = f[3], h = tonumber(f[4]), f = tonumber(f[5]), b = tonumber(f[6]), se = f[7] or "" }
+                local vb, vi, vr = parseVisDmg(f[8])
+                parts[f[2]] = { arch = f[3], h = tonumber(f[4]), f = tonumber(f[5]), b = tonumber(f[6]), se = f[7] or "", vd = { vb, vi, vr } }
             elseif f[1] == "B" then
                 boxes = {}
                 for slot, c in (f[2] or ""):gmatch("([^,=]+)=(%d+)") do boxes[slot] = tonumber(c) end
@@ -1551,14 +1596,23 @@ local function applyState(data)
                 local h, f, b
                 if c then h, f, b = readPart(c) end
                 local ih = valid(it) and M.readInstProps(it) or nil
-                if want.h and (not h or math.abs(h - want.h) > 0.05 or (ih and math.abs(ih - want.h) > 0.05)) then
-                    if valid(it) then M.writeInstProps(it, want.h, nil, nil) end
-                    if c and valid(c.h) and os.getenv("PT_MUTATE") ~= "healthretryonly" then
+                local needH = want.h and (not h or math.abs(h - want.h) > 0.05 or (ih and math.abs(ih - want.h) > 0.05))
+                local needVd = false
+                if want.vd then
+                    if c and valid(c.h) then
+                        if writeVisDmg(c.h, want.vd[1], want.vd[2], want.vd[3]) then changed = changed + 1 end
+                    elseif want.vd[1] > 0.005 or want.vd[2] > 0.005 or want.vd[3] > 0.005 then
+                        needVd = true
+                    end
+                end
+                if needH or needVd then
+                    if want.h and valid(it) then M.writeInstProps(it, want.h, nil, nil) end
+                    if want.h and c and valid(c.h) and os.getenv("PT_MUTATE") ~= "healthretryonly" then
                         pcall(function() c.h:SetHealth(want.h) end)
                         pcall(function() c.h:UpdateDamageVisuals() end)
                         changed = changed + 1
                     end
-                    retryHealth(name, want.arch, want.h)
+                    retryHealth(name, want.arch, want.h, want.vd)
                 else
                     healthTargets[name] = nil
                 end

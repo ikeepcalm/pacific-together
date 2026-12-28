@@ -219,8 +219,9 @@ local function applyUpgrades(data)
             for c in classes:gmatch("[^,]+") do if c ~= "" then set[c] = true end end
         end
     end
-    -- Pass 1: prune stale upgrades left over from a previous progressed save when joining a fresh/earlier save.
-    local resetBudget = 4
+    -- Pass 1: prune ALL stale upgrades in one pass so no leftover station (e.g. CarRepairer rays) ever stays active.
+    local resetBudget = 64
+    local anyReset = false
     for _, s in ipairs(list) do
         if resetBudget <= 0 then break end
         local n = s:GetFName():ToString()
@@ -273,6 +274,7 @@ local function applyUpgrades(data)
                     for k in pairs(done) do if k:sub(1, #prefix) == prefix then done[k] = nil end end
                     if not stillExtra then
                         tries[rkey] = nil
+                        anyReset = true
                         log("PT|garage reset stale upgrades on %s (%d -> %d)", n, #have, okA and #after or 0)
                         local okP, prog = pcall(require, "progression")
                         if okP and prog.reapplyWb then prog.reapplyWb() end
@@ -281,6 +283,15 @@ local function applyUpgrades(data)
                         tries[rkey] = { n = k, at = os.clock() + (k >= 4 and 3600 or 2 ^ k) }
                     end
                 end
+            end
+        end
+    end
+    if anyReset then
+        -- Extinguish any ceiling CarRepairer green lightning bolts that may have started before ResetUpgrades ran
+        for _, cr in ipairs(FindAllOf("BP_Garage_CarRepairer_C") or {}) do
+            if live(cr) then
+                pcall(function() cr["Healing FX Off"](cr) end)
+                pcall(function() cr:FadeOutRaysSFX() end)
             end
         end
     end
