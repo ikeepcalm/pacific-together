@@ -102,12 +102,13 @@ local function ensureCarBodiesHealthy(c)
                 cm:GetDoorState(idx, o)
                 isOpen = o.Open == true
             end
+            -- Entry and exit own the hinge even while the manager still reports Open.
+            if car.isDoorClosingLocally and car.isDoorClosingLocally(slot) then return end
             if isOpen then
                 if not m:IsSimulatingPhysics(NONE) then
                     pcall(function() part:InitializePhysicsConstraint() end)
                 end
             else
-                if car.isDoorClosingLocally and car.isDoorClosingLocally(slot) then return end
                 local root = valid(part.DefaultSceneRoot) and part.DefaultSceneRoot or part.RootComponent
                 if m:IsSimulatingPhysics(NONE) then m:SetSimulatePhysics(false) end
                 if valid(k) then pcall(function() k:BreakConstraint() end) end
@@ -164,7 +165,7 @@ RegisterLoadMapPreHook(function()
     hostEpoch, hostOwnerAddr, hostOwnerSlot, hostGrantAt = 0, nil, 0, 0
     hostSentTo = {}
     cliEpoch, cliMode, cliOwnerSlot, cliClaimAt = 0, 0, 0, 0
-    ga.mine, ga.host, ga.axis, ga.pc = false, false, nil, nil
+    ga.mine, ga.host, ga.axis, ga.steer, ga.hb, ga.pc = false, false, nil, nil, nil, nil
     syncPassengerMutes(nil, nil)
     if PTNative_CarSyncClear then pcall(PTNative_CarSyncClear) end
 end)
@@ -316,7 +317,7 @@ net.on("g.carsync.own", function(_, data)
         end)
         log("PT|carsync guest OWNER epoch=%d slot=%d (%s)", ep, slot, PTNative_CarSyncStats())
     else
-        ga.mine, ga.axis = false, nil
+        ga.mine, ga.axis, ga.steer, ga.hb = false, nil, nil, nil
         PTNative_CarSyncSetAuthority(tok, ep, 1, slot, false)
         log("PT|carsync guest FOLLOWER epoch=%d owner=%s (%s)", ep, ownerName, PTNative_CarSyncStats())
     end
@@ -353,7 +354,7 @@ LoopInGameThreadWithDelay(100, function()
             end
         elseif not wantDrive and cliMode == 2 then
             cliMode = 1
-            ga.mine, ga.axis = false, nil
+            ga.mine, ga.axis, ga.steer, ga.hb = false, nil, nil, nil
             PTNative_CarSyncSetAuthority(net.worldToken() or "", cliEpoch, 1, 0, false)
             net.toHost("g.carsync.req", "release")
             log("PT|carsync guest released epoch=%d", cliEpoch)
@@ -366,8 +367,46 @@ LoopInGameThreadWithDelay(100, function()
     if not ok then log("PT|error carsync client %s", tostring(err)) end
 end)
 
+-- Collect peaks rather than logging each frame (a single bad frame can be
+-- shorter than a log interval). Never cancel story or damage fades.
+local turn = { nextAt=0, peak=0, minFov=180, maxRoll=0, maxRelY=0, maxFade=0 }
+local function observeTurn(c, pc, steer)
+    local now=os.clock()
+    if now < turn.nextAt then return end
+    local v=c.Chassis:GetPhysicsLinearVelocity(NONE)
+    local speed=math.sqrt(v.X*v.X+v.Y*v.Y)
+    if speed<1500 then turn.nextAt=now+0.1; return end
+    local cm=pc.PlayerCameraManager
+    if not valid(cm) or not valid(c.FirstPersonCamera) then return end
+    local fpc = c.FirstPersonCamera
+    local rl, rr = fpc.RelativeLocation, fpc.RelativeRotation
+    local relDist = math.sqrt(rl.X*rl.X + rl.Y*rl.Y + rl.Z*rl.Z)
+    turn.peak = math.max(turn.peak, relDist)
+    turn.maxRelY = math.max(turn.maxRelY, math.abs(rl.Y))
+    turn.maxRoll = math.max(turn.maxRoll, math.abs((rr.Roll + 180) % 360 - 180))
+    local okFa, fa = pcall(function() return cm.FadeAmount end)
+    if okFa and type(fa) == "number" then turn.maxFade = math.max(turn.maxFade, fa) end
+    turn.minFov=math.min(turn.minFov,cm:GetFOVAngle())
+    if not same(pc:GetViewTarget(),c) then turn.changed=true end
+    if now >= (turn.reportAt or 0) then
+        local sy = valid(c.TempSocket_Seat) and c.TempSocket_Seat.RelativeLocation.Y or 0
+        log("PT|turn kmh=%.0f steer=%.2f relCm=%.1f relY=%.1f roll=%.1f seatY=%.1f fade=%.2f minFov=%.1f targetChanged=%s",
+            speed*0.036,steer,turn.peak,turn.maxRelY,turn.maxRoll,sy,turn.maxFade,turn.minFov,tostring(turn.changed or false))
+        turn.peak,turn.maxRelY,turn.maxRoll,turn.maxFade,turn.minFov,turn.changed,turn.reportAt=0,0,0,0,180,false,now+0.5
+    end
+end
+for _,name in ipairs({"StartCameraFade","SetManualCameraFade"}) do
+    pcall(RegisterHook,"/Script/Engine.PlayerCameraManager:"..name,function()
+        if cliMode==2 and os.clock() >= (turn.fadeAt or 0) then
+            turn.fadeAt=os.clock()+0.25
+            log("PT|turn camera %s",name)
+        end
+    end)
+end
+
 -- Active guest driver input (ONLY runs while cliMode == 2): overrides BP_Controller_PlayerCar's
--- zeroed throttle/steer axes on the client so W/S/A/D/Space + gamepad ALWAYS drive with 0 ms latency.
+-- zeroed throttle/steer/handbrake axes on the client so W/S/A/D/Space + gamepad ALWAYS drive with 0 ms latency
+-- and never oscillate 0 <-> 1 between BP_Controller_PlayerCar ticks and our 16 ms loop.
 LoopInGameThreadWithDelay(16, function()
     if cliMode ~= 2 or common.netMode() ~= "client" then return end
     local ok, err = pcall(function()
@@ -375,18 +414,27 @@ LoopInGameThreadWithDelay(16, function()
         if not (valid(c) and valid(pc)) then return end
         if not cliHooked then
             cliHooked = pcall(RegisterHook, "/Game/Systems/Controller/BP_Controller_PlayerCar.BP_Controller_PlayerCar_C:Input Car Throttle Brake", function()
-                local cc = (cliMode == 2) and ga.axis and car.theCar(false)
+                local cc = (cliMode == 2) and ga.axis ~= nil and car.theCar(false)
                 if cc then pcall(function() cc:AccelerateBrake(ga.axis) end) end
+            end)
+            pcall(RegisterHook, "/Game/Systems/Controller/BP_Controller_PlayerCar.BP_Controller_PlayerCar_C:Input Car Steer", function()
+                local cc = (cliMode == 2) and ga.steer ~= nil and car.theCar(false)
+                if cc then pcall(function() cc:SteerLeftRight(ga.steer) end) end
+            end)
+            pcall(RegisterHook, "/Game/Systems/Controller/BP_Controller_PlayerCar.BP_Controller_PlayerCar_C:Input Car Handbrake", function()
+                local cc = (cliMode == 2) and ga.hb ~= nil and car.theCar(false)
+                if cc then pcall(function() cc:Handbrake(ga.hb) end) end
             end)
         end
         local th, br, st, hb = 0, 0, 0, 0
         if car.readDriveInput then th, br, st, hb = car.readDriveInput(pc) end
-        ga.axis = th - br
+        ga.axis, ga.steer, ga.hb = th - br, st, hb
         local sock = c.TempSocket_Seat
         if valid(sock) and sock.RelativeLocation.Y > 0 then sock.RelativeLocation.Y = -sock.RelativeLocation.Y end
-        c:AccelerateBrake(th - br)
+        c:AccelerateBrake(ga.axis)
         c:SteerLeftRight(st)
         c:Handbrake(hb)
+        if math.abs(st)>0.45 then observeTurn(c,pc,st) end
     end)
     if not ok then log("PT|error carsync drive %s", tostring(err)) end
 end)

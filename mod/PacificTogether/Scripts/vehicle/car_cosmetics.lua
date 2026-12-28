@@ -1,7 +1,7 @@
 -- Car interior cosmetics (bobblehead, hanging ornament, ignition key) and antenna.
 -- With CarSync v3 Dual-Physics Co-Simulation, all cosmetics stay simulating real PhysX naturally
 -- on both Host and Client — ZERO kinematic pinning (which previously froze the simulating Chassis)
--- and ZERO 50 ms pose-streaming CPU overhead. Only interactive bobblehead taps are synced.
+-- and ZERO 50 ms pose-streaming CPU overhead. The host periodically sends recovery frames for displaced bodies.
 return function(ctx)
     local common, net = ctx.common, ctx.net
     local valid, same, vec, theCar, NONE = ctx.valid, ctx.same, ctx.vec, ctx.theCar, ctx.NONE
@@ -109,23 +109,69 @@ return function(ctx)
         end
     end
 
-    local function bindCosmetic(part, car, entry, snapToConstraint)
-        local constraint, body = part[entry[2]], part[entry[3]]
-        if not (valid(constraint) and valid(body)) then return false end
-        pcall(function()
-            if snapToConstraint then
-                local zero = vec(0, 0, 0)
-                if body:IsSimulatingPhysics(NONE) then
-                    body:SetPhysicsLinearVelocity(zero, false, NONE)
-                    body:SetPhysicsAngularVelocityInDegrees(zero, false, NONE)
-                    body:SetSimulatePhysics(false)
-                end
-                body:K2_SetWorldLocationAndRotation(constraint:K2_GetComponentLocation(), part:K2_GetActorRotation(), false, {}, true)
-            end
-            constraint:SetConstrainedComponents(body, entry[4] and FName(entry[4]) or NONE, car.Chassis, NONE)
+    -- SetConstrainedComponents captures the *current* body frame. Binding a
+    -- fallen head or pinning a hanging mesh's origin to the pivot gives it a
+    -- permanent wrong rest pose. Recover using the host's pivot-relative frame.
+    local anchors = {}
+    RegisterLoadMapPreHook(function() anchors = {} end)
+    net.on("g.car.anchor", function(_,data)
+        if common.netMode() ~= "client" then return end
+        local token,id,values = data:match("^([^|]+)|([^|]+)|(.+)$")
+        if not token or token ~= net.worldToken() or #id > 128 then return end
+        local v = {}
+        for n in values:gmatch("[^,]+") do
+            local x = tonumber(n)
+            if not x or math.abs(x)>360 then return end
+            v[#v+1]=x
+        end
+        if #v == 6 then anchors[id] = v end
+    end)
+    local function syncBody(part,car,entry,host)
+        local joint,body = part[entry[2]],part[entry[3]]
+        if not (valid(joint) and valid(body)) then return end
+        local key = common.identity(part)
+        if not key then return end
+        -- The antenna is a skeletal body constrained by bone, not an ornament pivot.
+        if entry[4] then
+            if host or cosmeticBindings[key] == common.identity(car) then return end
+            joint:SetConstrainedComponents(body,FName(entry[4]),car.Chassis,NONE)
             if not body:IsSimulatingPhysics(NONE) then body:SetSimulatePhysics(true) end
-        end)
-        return true
+            cosmeticBindings[key] = common.identity(car)
+            return
+        end
+        local id = part:GetClass():GetFName():ToString()
+        local k = ctx.kml()
+        local pivot = joint:K2_GetComponentToWorld()
+        local offset = k:InverseTransformLocation(pivot, body:K2_GetComponentLocation())
+        local distance = offset.X^2 + offset.Y^2 + offset.Z^2
+        if host then
+            if distance < 25^2 and os.clock() >= (cosmeticBindings[key] or 0) then
+                local rot = k:InverseTransformRotation(pivot,body:K2_GetComponentRotation())
+                net.toGuests("g.car.anchor",string.format("%s|%s|%.2f,%.2f,%.2f,%.2f,%.2f,%.2f",
+                    net.worldToken(),id,offset.X,offset.Y,offset.Z,rot.Pitch,rot.Yaw,rot.Roll))
+                cosmeticBindings[key]=os.clock()+3
+            end
+            return
+        end
+        local carId = common.identity(car)
+        local repair = joint:IsBroken() or not body:IsSimulatingPhysics(NONE) or distance > 25^2
+        if not repair and cosmeticBindings[key] == carId then return end
+        local v = anchors[id]
+        if repair and not v then return end
+        if repair then
+            local pos = k:TransformLocation(pivot,vec(v[1],v[2],v[3]))
+            local rot = k:TransformRotation(pivot,{Pitch=v[4],Yaw=v[5],Roll=v[6]})
+            body:K2_SetWorldLocationAndRotation(pos,rot,false,{},true)
+        end
+        if not body:IsSimulatingPhysics(NONE) then body:SetSimulatePhysics(true) end
+        if not body:IsSimulatingPhysics(NONE) then return end
+        joint:SetConstrainedComponents(body,NONE,car.Chassis,NONE)
+        if repair then
+            body:SetPhysicsLinearVelocity(car.Chassis:GetPhysicsLinearVelocityAtPoint(body:K2_GetComponentLocation(),NONE),false,NONE)
+            body:SetPhysicsAngularVelocityInDegrees(car.Chassis:GetPhysicsAngularVelocityInDegrees(NONE),false,NONE)
+        end
+        body:WakeRigidBody(NONE)
+        cosmeticBindings[key] = carId
     end
 
     -- Bind cosmetic constraints to Chassis on the client (snapping fallen hanging mirror ornaments back to the mirror first!)
@@ -141,30 +187,18 @@ return function(ctx)
             cabinScanAt = nowT
             cabin(car)
         end
-        if mode ~= "client" then return end
-        local carId = common.identity(car)
+        if mode == "listen" and #net.guests() == 0 then return end
         for _, entry in ipairs({
-            { "BP_CarPart_Cosmetic_Bobble_Base_C", "PhysicsConstraint", "BobbleTop", nil, false },
-            { "BP_CarPart_Hanging_Base_C", "PhysicsConstraint_Tree", "HangingMesh", nil, true },
-            { "BP_CarPart_Cosmetic_Antenna_Base_C", "PhysicsConstraint_Antenae", "AntenaeDummyActor", "Chassis", false },
+            { "BP_CarPart_Cosmetic_Bobble_Base_C", "PhysicsConstraint", "BobbleTop" },
+            { "BP_CarPart_Hanging_Base_C", "PhysicsConstraint_Tree", "HangingMesh" },
+            { "BP_CarPart_Cosmetic_Antenna_Base_C", "PhysicsConstraint_Antenae", "AntenaeDummyActor", "Chassis" },
         }) do
             for _, part in ipairs(FindAllOf(entry[1]) or {}) do
                 if valid(part) and same(part:GetAttachParentActor(), car) then
-                    local key = common.identity(part)
-                    local needBind = key and cosmeticBindings[key] ~= carId
-                    -- Self-heal mirror ornament if it ever detached/fell down toward the steering column or ignition key!
-                    if not needBind and entry[5] then
-                        pcall(function()
-                            local c, b = part[entry[2]], part[entry[3]]
-                            if valid(c) and valid(b) then
-                                local cl, bl = c:K2_GetComponentLocation(), b:K2_GetComponentLocation()
-                                local dx, dy, dz = cl.X - bl.X, cl.Y - bl.Y, cl.Z - bl.Z
-                                if dx * dx + dy * dy + dz * dz > 25 * 25 then needBind = true end
-                            end
-                        end)
-                    end
-                    if needBind and bindCosmetic(part, car, entry, entry[5]) then
-                        cosmeticBindings[key] = carId
+                    local ok,err = pcall(syncBody,part,car,entry,mode=="listen")
+                    if not ok and not cosmeticBindings.warned then
+                        cosmeticBindings.warned=true
+                        common.log("PT|cosmetic binding failed %s",tostring(err))
                     end
                 end
             end

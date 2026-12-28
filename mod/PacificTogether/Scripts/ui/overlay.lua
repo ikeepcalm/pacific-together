@@ -19,6 +19,7 @@ if os.getenv("PT_MUTATE") == "nooverlay" then
     function M.transition() end
     function M.panel() end
     function M.hint() end
+    function M.introVote() end
     return M
 end
 
@@ -142,6 +143,13 @@ local function build()
     hs:SetAutoSize(true)
     row:SetVisibility(1)
     n.hintRow, n.hintKeyBox = row, keyFrame
+    n.vote = text(tree, "PTIntroVote", 18, "label", "body", nil, 0)
+    local vs = canvas:AddChildToCanvas(n.vote)
+    vs:SetAnchors({ Minimum = { X=1,Y=1 }, Maximum = { X=1,Y=1 } })
+    vs:SetAlignment({X=1,Y=1})
+    vs:SetPosition({X=-40,Y=-40})
+    vs:SetAutoSize(true)
+    n.vote:SetVisibility(1)
     -- radiomusic.lua's song transfer: a line and a thin bar like the HUD's health bar (cream outline, cream fill), above the feed
     n.progText = text(tree, "PTProgText", 14, "status", "small"); add(n.progText)
     local pFrame = StaticConstructObject(B, tree, FName("PTProgFrame"))
@@ -198,11 +206,15 @@ local progText, progFrac
 -- radiomusic.lua: "Receiving song: Name" and 0..1 while a custom song is on its way; nil hides it
 function M.progress(t, frac) progText, progFrac = t, frac end
 
-local hintText
+local hintText, introVote
+function M.introVote(t) introVote=t end
 function M.hint(t) hintText = t end -- a short key hint under the crosshair, "[H] Patch up Rex"; nil hides it
 
 local function render()
     local now = os.clock()
+    local vv = introVote and 3 or 1
+    if ui.cache.vv ~= vv then ui.cache.vv = vv; ui.vote:SetVisibility(vv) end
+    if introVote then set(ui.vote,"vote",introVote) end
     local hv = hintText and 3 or 1
     if ui.cache.hv ~= hv then ui.cache.hv = hv; ui.hintRow:SetVisibility(hv) end
     if hintText then

@@ -1,5 +1,5 @@
 -- Playtest-1 bug B: the guest pressed X in the car; on the host they stood outside, on their own screen they stayed in the car.
--- The guest enters and exits through the passenger door's native interaction, then its own pawn must stand outside and walk.
+-- The guest uses the passenger door's native entry and the character's native exit, then its own pawn must stand outside and walk.
 -- Only one guest seat exists (the mirrored driver seat), so there is no separate driver case.
 -- Run: tools/run-test.ps1 -Scenario carexit -Fixture garage -Headless      Mutation: noexitfix (guest does not follow the exit)
 return function(T)
@@ -45,7 +45,7 @@ return function(T)
             placeGuest(w.X, w.Y, c:K2_GetActorLocation().Z + 10)
             sendGuest("t.p1")
         end })
-        add({ check = "guest_seated_by_door_press", timeout = 120, cond = function() local g = L.guestChar(); return g ~= nil and attached(g) end })
+        add({ check = "guest_seated_by_native_entry", timeout = 120, cond = function() local g = L.guestChar(); return g ~= nil and attached(g) end })
         add({ wait = 3 })
         add({ run = function() seat = L.guestChar():K2_GetActorLocation(); sendGuest("t.exit") end })
         add({ check = "host_guest_detached", timeout = 30, cond = function() local g = L.guestChar(); return g ~= nil and not attached(g) end })
@@ -68,18 +68,31 @@ return function(T)
 
     local steps = { T.onMap("RB_MainMenu", 90) }
     local function add(s) steps[#steps + 1] = s end
-    local id
+    local defaultCameraLag
     add({ check = "client_in_garage", timeout = 400, cond = function() return T.netMode() == "client" and T.map() == "RB_Garage" and T.cls(T.myPawn()) == T.CHAR end })
     add({ check = "guest_one_car", timeout = 90, cond = function() return theCar() ~= nil end })
     add({ check = "guest_told_p1", timeout = 240, cond = function() return has("t.p1") end })
     add({ wait = 2 })
-    add({ run = function() id = T.act_begin("door_press", {passenger=true}) end })
-    add({ check = "guest_door_press", timeout = 90, cond = function() local d, _, ok = T.act_done(id); return d and ok end })
+    add({ run = function()
+        defaultCameraLag = theCar().SpringArm_CameraCalc.CameraLagMaxDistance
+        log("PT|info stock camera lag max distance = %s", tostring(defaultCameraLag))
+        local car = theCar()
+        local position = KML:TransformLocation(car:GetTransform(), { X = 56, Y = 175, Z = 50 })
+        T.myPawn():K2_SetActorLocation(position, false, {}, true)
+    end })
+    add({ wait = 1 })
+    add({ run = function() theCar().SLOT_FrontRightDoor:GetItemActor({}):StartEntry(false) end })
     add({ check = "guest_seated", timeout = 60, cond = function() return attached(T.myPawn()) end })
+    add({ check = "guest_passenger_camera_lag_limited", timeout = 8, cond = function()
+        local arm = theCar().SpringArm_CameraCalc
+        return arm.bEnableCameraLag and arm.CameraLagMaxDistance > 0 and arm.CameraLagMaxDistance <= 5
+    end })
     add({ check = "guest_told_exit", timeout = 120, cond = function() return has("t.exit") end })
-    add({ run = function() id = T.act_begin("door_press", {passenger=true}) end })
-    add({ check = "guest_passenger_door_exit_interact", timeout = 25, cond = function() local d,_,ok = T.act_done(id); return d and ok end })
+    add({ run = function() T.myPawn()["Exit Car"](T.myPawn(), false, false) end })
     add({ check = "guest_told_report1", timeout = 60, cond = function() return has("t.report1") end })
+    add({ check = "guest_camera_lag_restored_after_exit", timeout = 5, cond = function()
+        return theCar().SpringArm_CameraCalc.CameraLagMaxDistance == defaultCameraLag
+    end })
     add({ run = function() sendHost("t.r1", pos(T.myPawn())) end })
     add({ check = "guest_told_walk", timeout = 60, cond = function() return has("t.walk") end })
     add({ run = function()

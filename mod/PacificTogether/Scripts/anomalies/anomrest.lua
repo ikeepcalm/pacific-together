@@ -14,7 +14,14 @@ local FP, MV = "/Game/Gameplay/Hazards/FallingPillar/", "/Game/Gameplay/Hazards/
 local CLASSES = {
     { FP .. "BP_Hazard_FallingPillarChunk.BP_Hazard_FallingPillarChunk_C" },
     { MV .. "BP_Hazard_Movement_Prong.BP_Hazard_Movement_Prong_C", function(a)
-        a.Cylinder:K2_SetRelativeLocation({ X = 0, Y = 0, Z = a.RandomHeight }, false, {}, false)
+        -- anomv3.lua plays the real native Rise() timeline + NS_ElectricProngRoil VFX + audio;
+        -- only snap Cylinder as a fallback if RiseTimeline did not start (e.g. noanomv3).
+        local okP, playing = pcall(function() return a.RiseTimeline:IsPlaying() end)
+        if okP and playing then return end
+        local cur = a.Cylinder.RelativeLocation
+        if cur and cur.Z < -50 then
+            a.Cylinder:K2_SetRelativeLocation({ X = 0, Y = 0, Z = a.RandomHeight }, false, {}, false)
+        end
     end },
 }
 for _, c in ipairs(CLASSES) do

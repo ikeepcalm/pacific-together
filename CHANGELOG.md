@@ -5,6 +5,37 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+## [0.9.8.2] - 2026-12-29
+
+Network protocol **14**. The host and all guests need the same build.
+Supports Pacific Drive v1.15.0 (Steam build 21896301).
+
+### Added
+
+- The co-op prologue pauses and shows a ready count before the first guest connects. The host presses Enter to start with the connected players. Everyone must vote with E to skip the opening credits.
+- Mirror the garage route planner opening and show native construction effects for upgrades built during a session.
+- Replicate anomaly spawns and their native animation, sound and particle cues. Smooth the movement of articulated hazard parts.
+
+### Fixed
+
+- Restore walking, free look and on-foot controls for guests after the prologue crash.
+- Clear throttle, brake, steering, headlight and wiper tutorial hints for guests when the host completes them. Guest headlight and wiper changes now reach the host in the tutorial car.
+- Guests follow the tutorial car's headlights, wipers, horn, engine shutdown and passage through the wall. The guest runs the level's vacuum shutdown and particle cues locally.
+- Guests now arrive on foot at the crash site. Clear the leftover white transition and prevent repeated driver/passenger swaps during wakeup.
+- Prevented the guest's loading map from opening an offline garage while reconnecting to the host.
+- Ignore delayed wiper updates immediately after a passenger changes the switch. Replicate the off state too.
+- Disabled the guest driver camera spring arm sweep and position lag while driving. Reduced high-speed turn prediction. Ignore stale door angles while the driver door is closing after entry.
+- Restore displaced bobbleheads and mirror ornaments relative to their mounts on guests, keeping local physics enabled.
+- In a new game, the first guest sits on the passenger side during the opening credits and keeps that view when the drive begins. Additional guests get separate rear seats.
+- Limited vertical camera lag for guests in both front seats during abrupt car movements and network corrections.
+- Joining guests receive the host's active story and journal history sooner. Guest task reports retry until the host shows completion, and reports are matched to the current mission.
+- A prologue skip waits briefly for the other player's scene to become ready and expires on map changes. Story scenes wait for streamed actors and verify the sequence asset before playback.
+- Keep the driver's seat socket on its current side while occupied and suppress replicated passenger movement that can disturb the seated pose. Added logs for camera offsets and fades during fast turns. The intermittent black frame on hard right turns with nitro has yet to be verified in the Zone.
+- Smooth loose item movement on guests and prevent local item copies from generating duplicate spawn reports.
+- Keep guest health across map transitions and clear carryover backpack contents, journal entries and upgrades when joining a fresh save without those records.
+- Sync dialogue skips in both directions. Use the host's weather presets and suppress independent weather changes on guests.
+- Synchronize quirk cures with the host and clear stale station state across map changes.
+
 ## [0.9.8.1] - 2026-12-28
 
 Network protocol **13**. Install the matching Lua scripts, native DLL, and unified

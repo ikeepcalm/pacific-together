@@ -1,4 +1,4 @@
-﻿// Pacific Together installer — ARDA / Olympic Exclusion Zone terminal UI.
+// Pacific Together installer — ARDA / Olympic Exclusion Zone terminal UI.
 // C# 5 (.NET Framework csc.exe built into Windows), WinForms + GDI+, zero external dependencies.
 // Install logic stays in install.ps1; this app drives it and shows live component diagnostics.
 // No embedded payload (keeps AV clean). Test flag: --shot <png> renders the window to a PNG and exits.
@@ -17,7 +17,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("Pacific Together Installer")]
 [assembly: System.Reflection.AssemblyProduct("Pacific Together")]
 [assembly: System.Reflection.AssemblyDescription("ARDA Co-op Deployment Terminal for Pacific Drive")]
-[assembly: System.Reflection.AssemblyVersion("0.9.8.1")]
+[assembly: System.Reflection.AssemblyVersion("0.9.8.2")]
 
 static class Pal
 {
@@ -514,7 +514,7 @@ class App : Form
     {
         var stamp = Stamp(Path.Combine(BaseDir, "game"));
         var version = Regex.Match(stamp, @"^PacificTogether-([\d.]+)");
-        return version.Success ? "v" + version.Groups[1].Value : "v0.9.8.1";
+        return version.Success ? "v" + version.Groups[1].Value : "v0.9.8.2";
     }
 
     string GameRoot()

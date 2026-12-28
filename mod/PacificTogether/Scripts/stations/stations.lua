@@ -229,7 +229,10 @@ net.on("g.st.up", function(pc, data)
     local c = ids.asset(cls)
     if not (s and c) then log("PT|st up: no spawner or class %s", tostring(data)); return end
     for _, h in ipairs(garage.installedOn(s)) do if h == cls then return end end -- already there: a level default the guest built too
-    s:InstallSpecificUpgrade(c, false)
+    if garage.setSuppressLive then garage.setSuppressLive(true) end
+    pcall(s.InstallSpecificUpgrade, s, c, false)
+    if garage.setSuppressLive then garage.setSuppressLive(false) end
+    if garage.broadcastLive then garage.broadcastLive(name, cls, pc) end
     log("PT|st up installed %s on %s", cls:match("[^.]+$"), name)
     ov.post(ov.nameOf(pc) .. " built " .. cls:match("[^.]+$"):gsub("^UP_Garage_", ""), "good", "st.up")
 end)
@@ -287,6 +290,7 @@ local function hostQuirks()
 end
 
 local wantQ, cured = nil, {} -- guest: the host's last list; key -> os.clock of the guest's own cure
+RegisterLoadMapPreHook(function() lastQ, lastQAt, wantQ, cured = nil, 0, nil, {} end)
 net.on("g.st.q", function(_, data) if guest() then wantQ = data end end)
 -- upgrades.lua: a quirk effect on the guest that mirrors one of the host's stays (its behaviours are still never run here)
 function M.mirrored(q)
@@ -313,7 +317,12 @@ local function guestQuirks()
         local w = want[k]
         if w and not have[k] then
             have[k] = q
-            if q.Diagnosed ~= w.d then q.Diagnosed = w.d end
+            if q.Diagnosed ~= w.d then
+                q.Diagnosed = w.d
+                if w.d then
+                    for c = 0, 3 do pcall(q.FullyLearnQuirk, q, c, true) end
+                end
+            end
         else
             pcall(function() sm:RemoveStatusEffect(q) end) -- the host has no such quirk (cured there, or a random one of this side)
             log("PT|st quirk dropped %s", k:match("[^|]+$"))
@@ -329,6 +338,9 @@ local function guestQuirks()
                     local q = list[#list]
                     if q and qKey(q) == k and (qIng(q) == w.ing or try == 40) then
                         q.Diagnosed = w.d
+                        if w.d then
+                            for c = 0, 3 do pcall(q.FullyLearnQuirk, q, c, true) end
+                        end
                         log("PT|st quirk mirrored %s after %d tries, ingredient match=%s", k:match("[^|]+$"), try, tostring(qIng(q) == w.ing))
                         break
                     end

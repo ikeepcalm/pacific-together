@@ -184,6 +184,9 @@ net.on("g.feel.c", function(_, data)
         log("PT|feel horn %d", feel.horn)
     end
     local cabin = require("car")
+    -- A pre-toggle snapshot can arrive before the dashboard command reaches
+    -- the host. Respect the same local ownership window as g.car.state.
+    if feel.at < ((cabin.ctlHold or {}).wipers or 0) then return end
     cabin.hostWipers = feel.wip
     if cm and (cm.WiperBladesOnOff and 1 or 0) == feel.wip then
         cabin.wiperPendingUntil = nil

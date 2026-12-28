@@ -65,6 +65,7 @@ local loadedAt = 0 -- os.clock() of the last map load
 local seenAlive = false -- health above 1 seen in this level: a fresh level starts at the minimum until the game fills it, that is no death
 local lethal = false -- the minimum was reached while alive and health has not been healed since
 local prevCur = nil -- previous tick's Current: detects a deliberate heal jump (>= 1.5) inside the arrival grace
+local carriedHp, fromPrologue, prologueHpDone = nil, false, false
 
 function M.localDown() return downed end
 
@@ -261,6 +262,7 @@ net.share("g.health.hp", function(_, data, from)
     c, m = tonumber(c), tonumber(m)
     if c and m and m > 0 then
         local o = others[from] or {}
+        o.cur, o.max = c, m
         o.pct, o.t = M.pct(c, m), os.time()
         o.injured, o.hpAt = c > 1.01 and c < m, o.t
         others[from] = o
@@ -391,6 +393,38 @@ local function tick()
     end
     if not h then return end
     local cur, max = h.Current, h.Maximum
+    if safety.guest() and cur > 1.01 and max > 0 and os.clock() - loadedAt > 1.0 then
+        if carriedHp then
+            local target = math.max(1.5, math.min(max, carriedHp.cur))
+            carriedHp = nil
+            if target < cur - 1.0 then
+                h:Adjust(manager, target - cur)
+                log("PT|health restored guest HP %.1f -> %.1f across map load", cur, target)
+                cur = h.Current
+            end
+        end
+        if fromPrologue and not prologueHpDone then
+            local w = UEHelpers.GetWorld()
+            local wn = valid(w) and w:GetFName():ToString() or ""
+            if wn == "RB_Garage" then
+                if cur < max * 0.95 or os.clock() - loadedAt > 15 then
+                    prologueHpDone, fromPrologue = true, false
+                else
+                    local nowT = os.time()
+                    for _, o in pairs(others) do
+                        if o.cur and o.max and o.max > 0 and nowT - o.t <= M.STALE and o.cur > 5 and o.cur < o.max * 0.90 then
+                            local target = math.max(1.5, math.min(max, o.cur))
+                            h:Adjust(manager, target - cur)
+                            log("PT|health aligned prologue garage HP %.1f -> %.1f (host)", cur, target)
+                            cur = h.Current
+                            prologueHpDone, fromPrologue = true, false
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
     local multiDown = not NO_DOWN and (safety.guest() or #net.guests() > 0)
     if safety.guest() or multiDown then
         -- the game's death needs Current <= 0: stay above it (a runtime value on the resource, not a saved setting)
@@ -423,6 +457,19 @@ end
 
 -- a map change frees the objects we hold
 RegisterLoadMapPreHook(function()
+    local w = UEHelpers.GetWorld()
+    local wn = valid(w) and w:GetFName():ToString() or ""
+    if wn == "RB_MainMenu" or not safety.guest() then
+        carriedHp, fromPrologue, prologueHpDone = nil, false, false
+    else
+        local h = health()
+        if valid(h) and seenAlive and h.Current > 1.01 and h.Maximum > 0 then
+            carriedHp = { cur = h.Current, max = h.Maximum }
+        end
+        if wn:find("OlympicOpening", 1, true) or wn:find("EmptyToGarage", 1, true) then
+            fromPrologue, prologueHpDone = true, false
+        end
+    end
     if downed then
         downed, downUntil, giveUpHeld = false, 0, 0
         local pc = localPC()
@@ -430,7 +477,12 @@ RegisterLoadMapPreHook(function()
     end
     manager, seenAlive, prevCur, revTargetId, revHold = nil, false, nil, nil, 0
 end)
-RegisterLoadMapPostHook(function() loadedAt, lethal, prevCur = os.clock(), false, nil end)
+RegisterLoadMapPostHook(function()
+    local w = UEHelpers.GetWorld()
+    local wn = valid(w) and w:GetFName():ToString() or ""
+    if wn == "RB_MainMenu" then carriedHp, fromPrologue, prologueHpDone = nil, false, false end
+    loadedAt, lethal, prevCur = os.clock(), false, nil
+end)
 
 LoopInGameThreadWithDelay(500, function()
     local ok, err = pcall(tick)

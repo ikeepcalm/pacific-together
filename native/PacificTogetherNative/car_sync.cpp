@@ -1159,9 +1159,13 @@ auto on_car_sync_pre(Hook::TCallbackIterationData<void>& data, UObject* context,
         std::lock_guard lock(g_cs_mx);
         if (context != g_car_ptr)
         {
-            if (is_muted_passenger_locked(context) && function->GetName() == STR("OnRep_ReplicatedMovement"))
+            if (is_muted_passenger_locked(context))
             {
-                data.PreventOriginalFunctionCall();
+                auto fnName = function->GetName();
+                if (fnName == STR("OnRep_ReplicatedMovement") || fnName == STR("OnRep_ReplicatedBasedMovement"))
+                {
+                    data.PreventOriginalFunctionCall();
+                }
             }
             return;
         }

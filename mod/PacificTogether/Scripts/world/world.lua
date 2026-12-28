@@ -36,7 +36,25 @@ end
 local function short(o) return (o and o:IsValid()) and o:GetFName():ToString() or "none" end
 
 local WI = StaticFindObject("/Game/Gameplay/Hazards/BaseHazard/BP_Base_Hazard_WorldItem.BP_Base_Hazard_WorldItem_C")
-local REPLICATED = { "BP_Base_Hazard_C", "BP_ZoneStorm_Base_C", "BP_LevelTransition_ExitPortal_C" }
+local REPLICATED = {
+    "BP_Base_Hazard_C", "BP_ZoneStorm_Base_C", "BP_LevelTransition_ExitPortal_C",
+    "BP_Hazard_RadiatedZone_SpawnEvent_C", "BP_Hazard_RadiatedZone_Light_Base_C",
+    "BP_Hazard_RadiatedZone_Medium_Base_C", "BP_Hazard_RadiatedZone_Heavy_Base_C",
+    "BP_Hazard_ConductiveLink_C", "BP_Hazard_Spore_Tendril_C",
+    "BP_Hazard_LargeGeyser_GlowFeedback_C", "BP_Anomaly_StatusEffect_C",
+    "BP_AnchorPull_IASpawn_Base_C", "BP_landmine_Light_C", "BP_SetPiece_01_TownAnomaly_C",
+}
+-- Short-lived VFX / spawn-animation anomalies whose local guest timelines/VFX must keep ticking
+local KEEP_GUEST_TICK = {
+    BP_Hazard_RadiatedZone_SpawnEvent_C = true,
+    BP_Hazard_FallingPillarChunk_C = true,
+    BP_Hazard_LightningStrike_C = true,
+    BP_Hazard_AcidGlob_C = true,
+    BP_Hazard_ConductiveLink_C = true,
+    BP_Hazard_LargeGeyser_GlowFeedback_C = true,
+    BP_AnchorPull_IASpawn_Base_C = true,
+    BP_landmine_Light_C = true,
+}
 -- These inherit Actor through BP_Base_Boon, outside BP_Base_Hazard.
 local BOONS = {
     BP_Boon_Healer_C = { power = "HealingPowerRemaining", stop = "EndHeal", depleted = "OnRunOutOfJuice" },
@@ -61,6 +79,9 @@ local keep = {}
 RegisterLoadMapPostHook(function() keep = {} end) -- placed names repeat across maps (BP_LevelTransition_ExitPortal_C_1)
 local ID = 8
 local INSTAB = { TagName = FName("WB.WorldState.Instability.Current") }
+local PAUSE_WEATHER = { TagName = FName("WB.Modifiers.WorldSim.PauseWeather") }
+local guestWeatherPaused = false
+RegisterLoadMapPreHook(function() guestWeatherPaused = false end)
 
 local function whiteboard()
     local pm = StaticFindObject("/Script/PenDriverPro.Default__BaseProgressionManager")
@@ -93,8 +114,24 @@ local function snapshot()
         local p = tod["Target TOD Preset"]
         add("preset", (p and p:IsValid()) and p:GetFullName():gsub("^%S+ ", "") or "")
         add("north", f(tod["Current North As Rotator"].Yaw))
+        add("wet", f(tod.CurrentWetnessBuildup or 0))
         add("cur", table.concat({ f(tod.TOD_Override_Rain_Current), f(tod.TOD_Override_Fog_Current), f(tod.TOD_Override_Wind_Current),
             f(tod.TOD_Override_Darkness_Current), f(tod["TOD Override Zone Storm Current"]), f(tod["TOD Override Acid Current"]), f(tod.TOD_Override_SpeedMult) }, "|"))
+        local sim = first("ToD_Simulation_C")
+        if sim then
+            local cp = sim.CurrentPresetObject
+            if cp and cp:IsValid() then
+                add("simpreset", cp:GetClass():GetFullName():gsub("^%S+ ", ""))
+            end
+            add("lto", table.concat({
+                sim.LocalTimeOverrideActive and "1" or "0",
+                f(sim.LocalTimeOverride_Current or 0),
+                f(sim.LocalTimeOverride_Target or 0),
+                f(sim.LocalTimeOverride_BlendAmount or 0),
+                f(sim.LocalTimeOverride_Speed or 1),
+                f(sim.WeakStormOverride or 0),
+            }, "|"))
+        end
         local a = tod.TargetWeatherOverrideArray
         for i = 1, a:GetArrayNum() do
             local e, v = a[i], {}
@@ -141,6 +178,9 @@ local EVENTS = { "Storm", "Storm", "Rain Heavy", "Rain Heavy", "Dark Heavy", "Fo
 local spooky = { on = false }
 RegisterLoadMapPostHook(function() spooky.dusk = os.clock() + 5 end) -- after the game's own time set on load
 local function spookyTick()
+    local w = UEHelpers.GetWorld()
+    local wn = (w and w:IsValid()) and w:GetFName():ToString() or ""
+    if wn:find("^Narrative_") or wn:find("^Transition_") or wn == "RB_MainMenu" then return end
     local tod = first("BP_ToDManager_C")
     if not tod then return end
     spooky.on = true
@@ -278,6 +318,14 @@ end
 local function applyTime(s)
     local tod = first("BP_ToDManager_C")
     if not tod then return end
+    -- Pause & clear the guest's own random weather event scheduler so it never rolls independent rain/darkness/storms.
+    if not guestWeatherPaused then
+        guestWeatherPaused = true
+        pcall(function() tod.ToggleWeatherEventsPaused:Broadcast(true, true) end)
+        pcall(function() tod.ClearWeatherEvent:Broadcast() end)
+        local wb = whiteboard()
+        if wb then pcall(wb.SetTagFloat, wb, PAUSE_WEATHER, 1.0) end
+    end
     -- each side rolls its own random north per map (RandomizeNorth): the guest's ARC map was turned 90 degrees (live 2026-11-04)
     local n = tonumber(s.north)
     if n and math.abs((tod["Current North As Rotator"].Yaw - n + 180) % 360 - 180) > 0.5 then
@@ -301,14 +349,20 @@ local function applyTime(s)
             if c and c:IsValid() then tod["Set New TOD Target"](tod, c) end
         end
     end
+    local sim = first("ToD_Simulation_C")
     -- the guest's manager lost its sim actor and the sim never heard of preset changes (hand play 2026-10-24: host in rain, guest dry):
-    -- relink, and feed the sim the manager's target preset when it still runs another one
-    if M.mutate ~= "nosimlink" then
-        local sim = first("ToD_Simulation_C")
-        if sim and not (tod.ToDSimulationActor and tod.ToDSimulationActor:IsValid()) then tod:SetupToDSimulationActor() end
-        local want = tod["Target TOD Preset"]
-        if sim and want and want:IsValid() and sim.CurrentPresetObject:IsValid() and sim.CurrentPresetObject:GetClass():GetFullName() ~= want:GetFullName() then
-            sim:WeatherChangeEvent(want)
+    -- relink, and feed the sim the host's active preset even when CurrentPresetObject is nil or differs.
+    if M.mutate ~= "nosimlink" and sim then
+        if not (tod.ToDSimulationActor and tod.ToDSimulationActor:IsValid()) then pcall(tod.SetupToDSimulationActor, tod) end
+        local wantPath = (s.simpreset and s.simpreset ~= "") and s.simpreset or s.preset
+        if wantPath and wantPath ~= "" then
+            local curObj = sim.CurrentPresetObject
+            local curPath = (curObj and curObj:IsValid()) and curObj:GetClass():GetFullName():gsub("^%S+ ", "") or ""
+            if curPath ~= wantPath then
+                local wantCls = StaticFindObject(wantPath)
+                if not (wantCls and wantCls:IsValid()) then pcall(LoadAsset, wantPath); wantCls = StaticFindObject(wantPath) end
+                if wantCls and wantCls:IsValid() then pcall(sim.WeatherChangeEvent, sim, wantCls) end
+            end
         end
     end
     -- overrides by identifier: add or replace the host's, remove the rest
@@ -329,7 +383,42 @@ local function applyTime(s)
     for _, id in ipairs(drop) do tod:RemoveTODWeatherOverride(FName(id)) end
     if s.cur then
         local c = split(s.cur)
-        tod:SetCurrentWeatherOverrideValues(tonumber(c[1]), tonumber(c[2]), tonumber(c[3]), tonumber(c[4]), tonumber(c[5]), tonumber(c[6]), tonumber(c[7]))
+        local r0, f0, w0, d0, z0, a0, sp0 = tonumber(c[1]), tonumber(c[2]), tonumber(c[3]), tonumber(c[4]), tonumber(c[5]), tonumber(c[6]), tonumber(c[7])
+        if r0 and f0 and w0 and d0 and z0 and a0 and sp0 then
+            tod:SetCurrentWeatherOverrideValues(r0, f0, w0, d0, z0, a0, sp0)
+            if sim then
+                -- Push current override values into ToD_Simulation immediately so Update Override Blending cannot overwrite them next frame!
+                pcall(sim.ForceTodSimulationToUpdateCurrentWeatherOverrides, sim)
+                pcall(function()
+                    sim["TOD Override Rain Current"] = r0
+                    sim["TOD Override Fog Current"] = f0
+                    sim["TOD Override Wind Current"] = w0
+                    sim["TOD Override Darkness Current"] = d0
+                    sim["TOD Override Zone Storm Current"] = z0
+                    sim["TOD Override Acid Current"] = a0
+                    sim["TOD Override Speed Mult Current"] = sp0
+                end)
+            end
+        end
+    end
+    if s.wet then
+        local wet = tonumber(s.wet)
+        if wet and math.abs((tod.CurrentWetnessBuildup or 0) - wet) > 0.01 then
+            pcall(tod.SetCurrentWetnessBuildup, tod, wet)
+        end
+    end
+    if sim and s.lto then
+        local v = split(s.lto)
+        local active = v[1] == "1"
+        local lcur, ltgt, lblend, lspd, weak = tonumber(v[2]), tonumber(v[3]), tonumber(v[4]), tonumber(v[5]), tonumber(v[6])
+        pcall(function()
+            if sim.LocalTimeOverrideActive ~= active then sim:SetLocalTimeOverrideActive(active) end
+            if ltgt then sim:SetLocalTimeOverrideTarget(ltgt) end
+            if lcur then sim:SetLocalTimeOverrideCurrent(lcur) end
+            if lblend then sim:SetLocalTimeOverrideBlendAmount(lblend) end
+            if lspd then sim.LocalTimeOverride_Speed = lspd end
+            if weak and math.abs((sim.WeakStormOverride or 0) - weak) > 0.01 then sim:SetWeakStormOverrideValue(weak) end
+        end)
     end
 end
 
@@ -411,8 +500,12 @@ local function cleanGuest()
             end
             if (class == PROP or class == "BP_LevelTransition_ExitPortal_C") and keep[short(o)] then return end
             if o.Role == 1 then
-                -- the host's copy decides where it is: the guest's own motion code stays off (position updates: g.world.pos)
-                if class == "BP_Base_Hazard_C" and not (WI:IsValid() and o:IsA(WI)) then o:SetActorTickEnabled(false) end
+                -- the host's copy decides where it is: the guest's own motion code stays off (position updates: g.world.pos),
+                -- except for short-lived spawn/VFX anomalies whose local timelines must play out on the guest
+                if class == "BP_Base_Hazard_C" and not (WI:IsValid() and o:IsA(WI)) then
+                    local cn = o:GetClass():GetFName():ToString()
+                    if not KEEP_GUEST_TICK[cn] then o:SetActorTickEnabled(false) end
+                end
                 if BOONS[class] then passiveBoon(o, BOONS[class]) end
                 return
             end

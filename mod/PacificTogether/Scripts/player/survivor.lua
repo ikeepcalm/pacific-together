@@ -320,7 +320,8 @@ end
 -- returns (car, isDriver): driver seat is front-left (car-local X > 0, Y < 0).
 local function carSeat(char)
     local ok, p = pcall(function() return char:GetAttachParentActor() end)
-    if not (ok and valid(p) and p:GetClass():GetFName():ToString() == "BP_PlayerCarNew_C") then return nil, false end
+    local cls = ok and valid(p) and p:GetClass():GetFName():ToString()
+    if cls ~= "BP_PlayerCarNew_C" and cls ~= "BP_PlayerCar_Intro_C" then return nil, false end
     local ok2, drv = pcall(function()
         local cl, pl = char:K2_GetActorLocation(), p:K2_GetActorLocation()
         local dx, dy, dz = cl.X - pl.X, cl.Y - pl.Y, cl.Z - pl.Z

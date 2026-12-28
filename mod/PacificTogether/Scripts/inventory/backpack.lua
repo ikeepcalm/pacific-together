@@ -260,6 +260,7 @@ pcall(RegisterHook, "/Script/PenDriverPro.BaseSaveGameManager:UserNewGame", func
 
 local synced, last, lastAsk = false, nil, 0
 local unsaved -- the line of a flush the host may not have got (a run-failure penalty right before the host's travel)
+local hadSession, leftToMenu = false, false
 
 net.on("g.bp.rec", function(_, line)
     if synced then return end
@@ -267,7 +268,7 @@ net.on("g.bp.rec", function(_, line)
         -- our backpack is newer than the host's record: the penalty's save was lost in the travel
         net.toHost("g.bp.save", unsaved)
         log("PT|bp guest keeps its backpack over the host's older record")
-        synced, last, unsaved = true, nil, nil
+        synced, last, unsaved, hadSession, leftToMenu = true, nil, nil, true, false
         return
     end
     if line ~= "none" then
@@ -275,10 +276,13 @@ net.on("g.bp.rec", function(_, line)
         if not ok then log("PT|error bp restore %s", tostring(err)); return end
         log("PT|bp guest restored %d bytes", #line)
         ov.post("Backpack restored from the host", "good")
+    elseif leftToMenu then
+        pcall(clear)
+        log("PT|bp guest cleared stale backpack for fresh save")
     else
         log("PT|bp guest is new to this host")
     end
-    synced, last = true, nil
+    synced, last, hadSession, leftToMenu = true, nil, true, false
 end)
 
 -- called by health.lua when the guest dies
@@ -317,7 +321,13 @@ local function tick()
 end
 
 -- a map change (the host's, or ours) frees what we hold; ask again once the new character is there
-RegisterLoadMapPostHook(function() synced, last = false, nil end)
+RegisterLoadMapPostHook(function()
+    synced, last = false, nil
+    local w = world()
+    if valid(w) and w:GetFName():ToString() == "RB_MainMenu" and hadSession then
+        leftToMenu, unsaved = true, nil
+    end
+end)
 
 LoopInGameThreadWithDelay(1000, function()
     local ok, err = pcall(tick)

@@ -243,7 +243,10 @@ local function applyState(e, s)
         return
     end
     if e.kind == "R" then
-        if s == "br" and entityAlive(e) then applyBroken(e.actor) end
+        if s == "br" and entityAlive(e) then
+            e.br = true
+            applyBroken(e.actor)
+        end
         return
     end
     if e.kind == "P" then
@@ -531,6 +534,7 @@ local function scanHost()
         -- garage, playtest 2026-10-31)
         if not known(a) and room() and ids.settled(a) and not skipped(a, k) and not transient(a, k) then
             local e = register("R" .. nextId, "R", a)
+            e.br = brokenOf(a)
             nextId, byName[k] = nextId + 1, e.id
             say(line(e))
         end
@@ -670,7 +674,10 @@ end
 local function spawnItem(arch, x, y, z, yaw)
     local a = ids.archetype(arch)
     if not a then log("PT|loot no archetype %s", arch); return nil end
-    local w = ids.system():SpawnItemActor(UEHelpers.GetWorld(), xform(x, y, z, yaw), a, 0, 0)
+    v3.spawningOwn = true
+    local ok, w = pcall(function() return ids.system():SpawnItemActor(UEHelpers.GetWorld(), xform(x, y, z, yaw), a, 0, 0) end)
+    v3.spawningOwn = false
+    if not ok then return nil end
     if alive(w) then claimed[w:GetFullName()] = common.lease(w) end
     return alive(w) and w or nil
 end
@@ -747,6 +754,7 @@ local function onAdd(id, what, x, y, z, yaw, state)
     end
     if not a then log("PT|loot could not make %s %s", id, what); return end
     e = register(id, kind, a)
+    if kind == "R" then e.br = (state == "br") or brokenOf(a) end
     if kind == "W" then
         if not NOITEMSTATE and alive(a.Instance) and validItemSpec(state, what) then
             ids.setProps(a.Instance, state)
@@ -754,7 +762,7 @@ local function onAdd(id, what, x, y, z, yaw, state)
         end
         freezeItem(a)
         e.frozen = true
-        v3.remote[id] = os.clock() + 5.0
+        v3.remote[id] = os.clock() + 2.0
         M.motionBusy = true
     end
     if kind == "L" then applyState(e, state) end
@@ -927,23 +935,9 @@ end
 net.on("g.motion.items", function(pc, data) acceptPoses(pc, data, false) end)
 net.on("g.loot.pose", function(pc, data) acceptPoses(pc, data, true) end)
 
--- ItemsSync v3 (Host): 30 Hz binary Frame 7 physics streaming for active/moving world items (multi-batch, >16 items safe),
--- with 0.5 cm / 0.3 deg precision, zero redundant text spam for bin-capable guests, and reliable wake + final settle pose!
+-- ItemsSync v3 (Host): adaptive 30/15 Hz binary Frame 7 physics streaming for active/moving world items
+-- with budgeted round-robin, finite-difference velocity (zero extra PhysX calls), and immediate settle drop.
 local function turned(a, b, tol) return math.abs((a - b + 180) % 360 - 180) > (tol or 0.3) end
-local function itemVel(a)
-    local okv, v = pcall(function() return a:GetVelocity() end)
-    local vx, vy, vz = okv and v and v.X or 0, okv and v and v.Y or 0, okv and v and v.Z or 0
-    if vx * vx + vy * vy + vz * vz < 1 then
-        pcall(function()
-            local root = a.RootComponent
-            if alive(root) and root.GetPhysicsLinearVelocity then
-                local pv = root:GetPhysicsLinearVelocity(FName("None"))
-                if pv then vx, vy, vz = pv.X, pv.Y, pv.Z end
-            end
-        end)
-    end
-    return vx, vy, vz
-end
 local function scanMoves()
     if NOFALL or not next(readyFor) then return end
     poseRows, poseBytes = {}, 0
@@ -957,22 +951,43 @@ local function scanMoves()
             if not net.peerSupports(pc, "entity-motion-bin") then allBin = false; break end
         end
     end
-    -- Wake detector (~400 ms): promotes any bumped/kicked/exploding resting world item into v3.hot immediately!
-    if now >= v3.wakeAt then
-        v3.wakeAt = now + 0.4
-        for id, e in pairs(ents) do
-            if e.kind == "W" and not v3.hot[id] and now >= (e.moveAt or 0) and entityAlive(e) then
-                e.moveAt = now + 1.5 + math.random() * 1.0
+    -- Wake detector (~1.0 s, 1.5 ms round-robin budget): promotes bumped/kicked resting world items into v3.hot!
+    if now >= (v3.wakeAt or 0) then
+        if not v3.wakeIds then
+            v3.wakeIds, v3.wakeIdx = {}, 1
+            for id, e in pairs(ents) do
+                if e.kind == "W" and not v3.hot[id] then v3.wakeIds[#v3.wakeIds + 1] = id end
+            end
+        end
+        local wt0 = os.clock()
+        while v3.wakeIdx <= #v3.wakeIds do
+            if os.clock() - wt0 > 0.0015 then break end
+            local id = v3.wakeIds[v3.wakeIdx]
+            v3.wakeIdx = v3.wakeIdx + 1
+            local e = ents[id]
+            if e and e.kind == "W" and not v3.hot[id] and now >= (e.moveAt or 0) and entityAlive(e) then
+                e.moveAt = now + 2.0 + math.random() * 1.0
                 local l, r = e.actor:K2_GetActorLocation(), e.actor:K2_GetActorRotation()
                 local p = e.pos
                 if not p or (l.X - p[1]) ^ 2 + (l.Y - p[2]) ^ 2 + (l.Z - p[3]) ^ 2 > 0.25
                     or (not NOROTATE and (turned(r.Pitch, p[4], 0.3) or turned(r.Yaw, p[5], 0.3) or turned(r.Roll, p[6], 0.3))) then
-                    v3.hot[id] = now + 4.0
+                    v3.hot[id] = now + 3.0
                     e.hotUntil = v3.hot[id]
                 end
             end
         end
+        if v3.wakeIdx > #v3.wakeIds then
+            v3.wakeIds = nil
+            v3.wakeAt = now + 1.0
+        end
     end
+    -- Adaptive cadence: 30 Hz for <= 12 moving items, 15 Hz during large scrap bursts (> 12 items)
+    local hotCount = 0
+    for _ in pairs(v3.hot) do hotCount = hotCount + 1 end
+    if hotCount == 0 then v3.hotIds = nil; return end
+    if hotCount > 12 and now < (v3.moveNextAt or 0) then return end
+    v3.moveNextAt = now + (hotCount > 12 and 0.066 or 0.030)
+
     local stagedCount = 0
     local function stageAndFlush(id, l, r, vx, vy, vz)
         if not useBin then return end
@@ -984,44 +999,54 @@ local function scanMoves()
             end
         end
     end
-    for id, exp in pairs(v3.hot) do
-        local e = ents[id]
-        if not (e and e.kind == "W" and entityAlive(e)) then
+    if not v3.hotIds or v3.hotIdx > #v3.hotIds then
+        v3.hotIds, v3.hotIdx = {}, 1
+        for id in pairs(v3.hot) do v3.hotIds[#v3.hotIds + 1] = id end
+    end
+    local mt0 = os.clock()
+    while v3.hotIdx <= #v3.hotIds do
+        if os.clock() - mt0 > 0.003 then break end
+        local id = v3.hotIds[v3.hotIdx]
+        v3.hotIdx = v3.hotIdx + 1
+        local exp = v3.hot[id]
+        local e = exp and ents[id]
+        if not exp then
+        elseif not (e and e.kind == "W" and entityAlive(e)) then
             v3.hot[id] = nil
         else
             local l, r = e.actor:K2_GetActorLocation(), e.actor:K2_GetActorRotation()
-            local vx, vy, vz = itemVel(e.actor)
-            local spd2 = vx * vx + vy * vy + vz * vz
             local p = e.pos
-            local moved = not p
-                or (l.X - p[1]) ^ 2 + (l.Y - p[2]) ^ 2 + (l.Z - p[3]) ^ 2 > 0.25
+            local dt = e.posAt and math.max(0.016, now - e.posAt) or 0.033
+            local vx = p and ((l.X - p[1]) / dt) or 0
+            local vy = p and ((l.Y - p[2]) / dt) or 0
+            local vz = p and ((l.Z - p[3]) / dt) or 0
+            local d2 = p and ((l.X - p[1]) ^ 2 + (l.Y - p[2]) ^ 2 + (l.Z - p[3]) ^ 2) or 999
+            local moved = not p or d2 > 0.25
                 or (not NOROTATE and (turned(r.Pitch, p[4], 0.3) or turned(r.Yaw, p[5], 0.3) or turned(r.Roll, p[6], 0.3)))
-                or spd2 > 9
             if moved then
                 local wasMoving = e.moving == true
-                e.pos = { l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll }
-                e.hotUntil = now + 4.0
+                e.pos, e.posAt = { l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll }, now
+                e.hotUntil = now + 2.5
                 v3.hot[id] = e.hotUntil
                 e.movedAt, e.moving = now, true
                 stageAndFlush(id, l, r, vx, vy, vz)
-                -- Send reliable wake pose on motion start (so Guest immediately wakes hotRemote even if 1st UDP drops);
-                -- only send per-tick text poses when a legacy guest lacks binary Frame 7.
                 if not wasMoving and (p or not NOROTATE) then
                     sendPose(e, l, r, false)
                 elseif not allBin and (p or not NOROTATE) then
                     sendPose(e, l, r, false)
                 end
-            elseif e.moving and now - (e.movedAt or 0) >= 0.28 and spd2 < 4 then
+            elseif e.moving and now - (e.movedAt or 0) >= 0.28 then
                 e.moving = false
-                e.pos = { l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll }
+                e.pos, e.posAt = { l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll }, now
                 stageAndFlush(id, l, r, 0, 0, 0)
                 sendPose(e, l, r, true)
-                v3.hot[id] = now + 0.5
+                v3.hot[id] = nil
             elseif now >= exp and not e.moving then
                 v3.hot[id] = nil
             end
         end
     end
+    if v3.hotIdx > #v3.hotIds then v3.hotIds = nil end
     if stagedCount > 0 then PTNative_EntityMotionFlush(tok) end
     if #poseRows > 0 then
         for _, pc in ipairs(net.guests()) do
@@ -1076,21 +1101,27 @@ local function scanChanges()
         local e = ents[id]
         if e then
         if e.kind == "R" then
-            -- a resource breaks under a player's tool: near ones every tick (the near list every 2 s), the rest round robin
-            if spots and listening then e.near = entityAlive(e) and inReach(e.actor, spots) end
-            local due = e.near or (farR > 0 and now - (e.at or 0) > 10)
+            -- a resource breaks under a player's tool: near ones every tick (the near list every 2 s), the rest round robin on host;
+            -- on guest, report local break (false -> true) for nearby resources so host breaks its copy too
+            if spots then e.near = entityAlive(e) and inReach(e.actor, spots) end
+            local due = e.near or (listening and farR > 0 and now - (e.at or 0) > 10)
             if due and not e.near then farR = farR - 1; e.at = now end
-            if due and listening and entityAlive(e) then
+            if due and entityAlive(e) then
                 local b = brokenOf(e.actor)
-                if b ~= (e.br or false) then e.br = b; say("S|" .. id .. "|" .. (b and "br" or "-")) end
+                if listening then
+                    if b ~= (e.br or false) then e.br = b; say("S|" .. id .. "|" .. (b and "br" or "-")) end
+                elseif b and not e.br then
+                    e.br = true
+                    say("S|" .. id .. "|br")
+                end
             end
         elseif e.kind=="W" then
             if spots and listening then e.near=entityAlive(e) and inReach(e.actor,spots) end
-            local due=e.near or (farW>0 and now-(e.stateAt or 0)>5)
+            local due=(e.near and now-(e.stateAt or 0)>3) or (farW>0 and now-(e.stateAt or 0)>8)
             if due and not e.near then farW=farW-1 end
             if due and listening and entityAlive(e) and alive(e.actor.Instance) then
                 e.stateAt=now
-                require("itemmesh").rememberActor(e.actor)
+                if not e.meshCached then require("itemmesh").rememberActor(e.actor); e.meshCached=true end
                 local s=ids.spec(e.actor.Instance)
                 if s~=e.itemState then
                     e.itemState=s
@@ -1222,6 +1253,7 @@ local function handle(l, guest, pc)
         -- the host echoes our own state back; if we changed the container since (a take right after opening), applying the
         -- echo would put the item back here and our newer state would never be sent: host kept it too (playpath p2, dupe)
         local e0 = ents[id]
+        if not guest and e0.kind == "R" and (f[3] ~= "br" or e0.br) then return end
         if guest and (e0.kind == 'L' or e0.kind == 'I') and f[3] == e0.last and os.getenv("PT_MUTATE") ~= "echoapply" then return end
         log("PT|loot got S %s (%s)", id, f[3]:sub(1, 80))
         local before = ents[id].n
@@ -1420,19 +1452,30 @@ local function tick()
 end
 
 local discoverAt, dropsDirty = 0, true
--- Native spawn entry points run on the game thread; object-allocation callbacks can run on the loading thread.
+-- Native spawn entry points run on the game thread; ignore our own copy spawns to avoid client feedback loops.
 for _, name in ipairs({ "SpawnItemActor", "SpawnItemInstanceActor" }) do
-    RegisterHook("/Script/PenDriverInventory.InventorySystem:" .. name, function() dropsDirty = true end)
+    RegisterHook("/Script/PenDriverInventory.InventorySystem:" .. name, function()
+        if not v3.spawningOwn then dropsDirty = true end
+    end)
 end
 LoopInGameThreadWithDelay(33, function()
     local mode, now = common.netMode(), os.clock()
     if mode == "listen" and listening then
-        if dropsDirty or now >= discoverAt then dropsDirty = not scanWorldItems(); discoverAt = now + 1 end
+        if (dropsDirty and now >= (v3.worldScanAt or 0)) or now >= discoverAt then
+            dropsDirty = not scanWorldItems(now + 0.003)
+            v3.worldScanAt = now + 0.10
+            discoverAt = now + 1.0
+        end
         if not DEAF then flush() end -- Creation precedes any pose or final edge for that ID.
         scanMoves()
         if not DEAF then flush() end
     elseif mode == "client" and fullAt then
-        if dropsDirty or now >= discoverAt then dropsDirty = false; scanDrops(); discoverAt = now + 1 end
+        if (dropsDirty and now >= (v3.dropAt or 0)) or now >= discoverAt then
+            dropsDirty = false
+            v3.dropAt = now + 0.15
+            scanDrops()
+            discoverAt = now + 1.0
+        end
         if not DEAF then flush() end
     end
 end)
@@ -1442,9 +1485,19 @@ LoopInGameThreadWithDelay(16, function()
     local now = os.clock()
     local useBin = PTNative_EntityMotionSample ~= nil and net.hostSupports("entity-motion-bin")
     local busy = false
-    for id, exp in pairs(v3.remote) do
-        local e = ents[id]
-        if not (e and e.kind == "W" and entityAlive(e)) then
+    if not v3.remIds or v3.remIdx > #v3.remIds then
+        v3.remIds, v3.remIdx = {}, 1
+        for id in pairs(v3.remote) do v3.remIds[#v3.remIds + 1] = id end
+    end
+    local t0 = os.clock()
+    while v3.remIdx <= #v3.remIds do
+        if os.clock() - t0 > 0.003 then busy = true; break end
+        local id = v3.remIds[v3.remIdx]
+        v3.remIdx = v3.remIdx + 1
+        local exp = v3.remote[id]
+        local e = exp and ents[id]
+        if not exp then
+        elseif not (e and e.kind == "W" and entityAlive(e)) then
             v3.remote[id] = nil
         else
             if not e.frozen then freezeItem(e.actor); e.frozen = true end
@@ -1470,7 +1523,7 @@ LoopInGameThreadWithDelay(16, function()
                         or turned(tp, lb[4], 0.15) or turned(tyaw, lb[5], 0.15) or turned(tr, lb[6], 0.15) then
                         e.lastBin = { tx, ty, tz, tp, tyaw, tr }
                         e.binMovedAt = now
-                        v3.remote[id] = math.max(exp, now + 1.5)
+                        v3.remote[id] = math.max(exp, now + 0.6)
                         e.settleTarget = nil
                     end
                 end
@@ -1478,7 +1531,7 @@ LoopInGameThreadWithDelay(16, function()
             -- Authoritative settle glide: once Host sends final resting pose and binary stops moving, smoothly glide
             -- the last few mm over 80 ms so the item rests flush on the floor with exact rotation and zero hover!
             local st = e.settleTarget
-            if st and (not fromBin or (now - (e.binMovedAt or 0) > 0.15)) then
+            if st and (not fromBin or (now - (e.binMovedAt or 0) > 0.12)) then
                 if not st.t0 then
                     st.t0 = now
                     st.fromP = e.actor:K2_GetActorLocation()
@@ -1493,6 +1546,7 @@ LoopInGameThreadWithDelay(16, function()
                 }
                 local r = KML:RLerp(st.fromR, st.r, u, true)
                 e.actor:K2_SetActorLocationAndRotation(p, r, false, {}, true)
+                e.appliedPose = { p.X, p.Y, p.Z, r.Pitch, r.Yaw, r.Roll }
                 if u >= 1 then
                     e.settleTarget, e.motion, e.adoptBlend = nil, nil, nil
                     v3.remote[id] = nil
@@ -1510,15 +1564,30 @@ LoopInGameThreadWithDelay(16, function()
                     r = KML:RLerp(ab.r, r, u, true)
                     if u >= 1 then e.adoptBlend = nil end
                 end
-                e.actor:K2_SetActorLocationAndRotation(p, r, false, {}, true)
-                if now < v3.remote[id] then busy = true else e.motion, e.adoptBlend = nil, nil; v3.remote[id] = nil end
+                local ap = e.appliedPose
+                if ab or not ap or (p.X - ap[1]) ^ 2 + (p.Y - ap[2]) ^ 2 + (p.Z - ap[3]) ^ 2 > 0.01
+                    or turned(r.Pitch, ap[4], 0.1) or turned(r.Yaw, ap[5], 0.1) or turned(r.Roll, ap[6], 0.1) then
+                    e.actor:K2_SetActorLocationAndRotation(p, r, false, {}, true)
+                    e.appliedPose = { p.X, p.Y, p.Z, r.Pitch, r.Yaw, r.Roll }
+                end
+                if ab or (e.binMovedAt and now - e.binMovedAt < 0.35) or (not e.binMovedAt and now < v3.remote[id]) then
+                    busy = true
+                else
+                    e.motion, e.adoptBlend = nil, nil
+                    v3.remote[id] = nil
+                end
             elseif e.motion then
                 local a, b, u = itemMotion.sample(e.motion, now)
                 if a and b then
                     local p = { X = a.p.X + (b.p.X - a.p.X) * u, Y = a.p.Y + (b.p.Y - a.p.Y) * u, Z = a.p.Z + (b.p.Z - a.p.Z) * u }
                     local r = KML:RLerp(a.r, b.r, u, true)
-                    e.actor:K2_SetActorLocationAndRotation(p, r, false, {}, true)
-                    if (not e.motion.lastReceivedAt or now - e.motion.lastReceivedAt > 1.0) and (#e.motion == 1 or (u >= 1 and b == e.motion[#e.motion])) then
+                    local ap = e.appliedPose
+                    if not ap or (p.X - ap[1]) ^ 2 + (p.Y - ap[2]) ^ 2 + (p.Z - ap[3]) ^ 2 > 0.01
+                        or turned(r.Pitch, ap[4], 0.1) or turned(r.Yaw, ap[5], 0.1) or turned(r.Roll, ap[6], 0.1) then
+                        e.actor:K2_SetActorLocationAndRotation(p, r, false, {}, true)
+                        e.appliedPose = { p.X, p.Y, p.Z, r.Pitch, r.Yaw, r.Roll }
+                    end
+                    if (not e.motion.lastReceivedAt or now - e.motion.lastReceivedAt > 0.8) and (#e.motion == 1 or (u >= 1 and b == e.motion[#e.motion])) then
                         e.motion = nil
                         if now >= exp then v3.remote[id] = nil end
                     else
@@ -1536,10 +1605,14 @@ LoopInGameThreadWithDelay(16, function()
             end
         end
     end
+    if v3.remIdx > #v3.remIds then v3.remIds = nil end
     M.motionBusy = busy
 end)
 
-RegisterLoadMapPreHook(function() replicas = replica.new(nil); v3.hot, v3.remote, v3.wakeAt = {}, {}, 0 end)
+RegisterLoadMapPreHook(function()
+    replicas = replica.new(nil)
+    v3.hot, v3.remote, v3.wakeAt, v3.wakeIds, v3.hotIds, v3.remIds, v3.spawningOwn = {}, {}, 0, nil, nil, nil, false
+end)
 RegisterLoadMapPostHook(function()
     hostScanned, fullAt, allQueue, readyFor, lastRx, fullSentAt, listFor, listNext = false, nil, nil, {}, -math.huge, -math.huge, nil, nil
     ents, byName, claimed, reported, out, partial, partIds, skip = {}, {}, {}, {}, {}, {}, {}, {}

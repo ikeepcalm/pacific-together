@@ -253,9 +253,12 @@ LoopInGameThreadWithDelay(POLL_MS, function()
         local curCounts, curKnown = snapshot()
         for k, prev in pairs(myCounts) do
             local nowC = curCounts[k] or 0
-            for _ = 1, (prev - nowC) do
-                log("PT|quirks guest cured %s -> host", k)
-                net.toHost("g.quirks.cure", k)
+            -- Only report a cure if the host actually had this quirk (prevents stations.lua local-quirk cleanup from curing host quirks!).
+            if hostSet and (hostSet[k] or 0) > nowC and prev > nowC then
+                for _ = 1, (prev - nowC) do
+                    log("PT|quirks guest cured %s -> host", k)
+                    net.toHost("g.quirks.cure", k)
+                end
             end
         end
         for k, bits in pairs(curKnown) do

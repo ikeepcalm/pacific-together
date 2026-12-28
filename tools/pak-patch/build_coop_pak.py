@@ -360,9 +360,25 @@ def patch_player_car(src_uasset: Path, dst_uasset: Path) -> None:
         return b"\x07" + struct.pack("<I", target_mem) + cond
 
     # Seat-mirroring cave (called from GetTempSeatSocketTransform):
-    # Uses player's actual side of the car (Dot(PlayerLoc - CarLoc, CarRight) > 0.0) so it is 100% accurate
-    # even when BOTH front doors are open!
-    prefix = find_mgr + check_player_on_right
+    # GUARD: if PlayerCarState == 1 (already seated inside the car!), pop immediately WITHOUT touching
+    # TempSocket_Seat! Otherwise a 1-frame chassis/pawn lag on fast right turns makes Dot > 0 and teleports
+    # the driver's camera into the passenger seat!
+    # Cloned verbatim from @76134 in ExecuteUbergraph_BP_PlayerCarNew (with mgr_var):
+    get_car_state = (
+        b"\x19" + mgr_var + struct.pack("<I", 0x17) + b"\x00" * 8
+        + bytes.fromhex("457406000000000000000100000016030000020000000100000016")
+    )
+    in_car_bool = bytes.fromhex("0001000000020300000200000001000000")  # CallFunc_EqualEqual_ByteByte_ReturnValue_2
+    check_in_car = (
+        get_car_state
+        + bytes.fromhex("140001000000020300000200000001000000685cfeffff0001000000160300000200000001000000240116")
+    )
+    in_car_prefix = find_mgr + check_in_car
+    jif_in_car_mem = mem_size_of(jump_if_not(0, in_car_bool) + b"\x4d", names, imps, exps)
+    check_side_mem = cave_mem_start + mem_size_of(in_car_prefix, names, imps, exps) + jif_in_car_mem
+
+    # Uses player's actual side of the car (Dot(PlayerLoc - CarLoc, CarRight) > 0.0) when on foot (PlayerCarState != 1).
+    prefix = in_car_prefix + jump_if_not(check_side_mem, in_car_bool) + b"\x4d" + check_player_on_right
     right_branch = (
         set_rel_loc(self_seat, 26.63, 45.81, -15.56)
         + set_rel_loc(self_exit, -49.29, 168.16, 13.83)
@@ -1015,6 +1031,41 @@ def stage_menu_widgets(staged_root: Path) -> set[Path]:
     return staged
 
 
+def ensure_stock_vehicle_assets() -> None:
+    """Populate missing stock inputs from the local game installation."""
+    import pak
+
+    vehicle_assets = {
+        rel.with_suffix(ext)
+        for rel in (REL_DOOR, REL_CAR, REL_CHAR)
+        for ext in (".uasset", ".uexp")
+    }
+    model_names = {*MODEL_SPECS, "SM_CarPart_Internal_DoctorGobbler_01"}
+    model_files = {name + ext for name in model_names for ext in (".uasset", ".uexp")}
+    if all((SRC_DIR / rel).is_file() for rel in vehicle_assets) and model_files <= {
+        file.name for file in MODEL_SRC_DIR.rglob("*") if file.is_file()
+    }:
+        return
+
+    archive = pak.Pak(str(building_door_patch.GAME_PAK0))
+    try:
+        for entry in archive.entries:
+            if not entry.path.startswith("PenDriverPro/Content/"):
+                continue
+            rel = Path(entry.path.removeprefix("PenDriverPro/Content/"))
+            if rel in vehicle_assets:
+                dst = SRC_DIR / rel
+            elif rel.name in model_files:
+                dst = MODEL_SRC_DIR / rel
+            else:
+                continue
+            if not dst.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(archive.read(entry))
+    finally:
+        archive.f.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-only", action="store_true", help="Leave the installed pak untouched")
@@ -1027,6 +1078,7 @@ def main() -> None:
     dst_bldg_double = OUT_ROOT / building_door_patch.REL_DOOR_DOUBLE
 
     building_door_patch.ensure_stock_door_assets()
+    ensure_stock_vehicle_assets()
     door_patch.patch_door_asset(SRC_DIR / REL_DOOR, dst_door)
     patch_player_car(SRC_DIR / REL_CAR, dst_car)
     patch_main_character(SRC_DIR / REL_CHAR, dst_char)

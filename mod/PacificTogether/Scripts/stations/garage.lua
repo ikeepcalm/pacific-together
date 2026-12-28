@@ -22,6 +22,7 @@ local SW = {
     { "GSS_Garage_RearDoorOpened", "ButtonToggle" },
     { "GSS_Garage_ExitGateOpened", "GarageFrontDoor", "BP_Director_GSS_GarageExitGate_C" },
     { "GSS_Garage_DoorToLobbyEnabled", "GarageDoorToLobby" },
+    { "GSS_RoutePlanner_Enabled", "RoutePlanner" },
 }
 local function asset(n) return StaticFindObject("/Game/Systems/GlobalStateSwitches/" .. n .. "." .. n) end
 local function gi() local g = FindFirstOf("DrivingGameInstance"); return live(g) and g or nil end
@@ -202,13 +203,88 @@ local done = {} -- guest: spawner full name .. class -> true once installed here
 -- (FramedMount) never take on a guest, and installing all 30 again every 500 ms held each of its frames 60-70 ms (rendered profile,
 -- 2026-10-24). Storage stations take only after a few tries (3 tries in 10 s missed them).
 local tries = {}
+local baselineUpDone, mapLoadedAt = false, os.clock()
 local function applyUpgrades(data)
     local im, sm = managers()
     if not im then return end
+    local list = spawners()
     local byName = {}
-    for _, s in ipairs(spawners()) do byName[s:GetFName():ToString()] = s end
-    -- two installs a pass (500 ms): all of a long save's ~80 in one pass held a rendered guest's game 22 s on joining
-    -- (rendered profile, 2026-10-24); the stations now appear over ~20 s
+    for _, s in ipairs(list) do byName[s:GetFName():ToString()] = s end
+    local wantBySpawner = {}
+    for line in data:gmatch("[^\n]+") do
+        local n, classes = line:match("^([^\t]+)\t(.*)$")
+        if n then
+            local set = wantBySpawner[n] or {}
+            wantBySpawner[n] = set
+            for c in classes:gmatch("[^,]+") do if c ~= "" then set[c] = true end end
+        end
+    end
+    -- Pass 1: prune stale upgrades left over from a previous progressed save when joining a fresh/earlier save.
+    local resetBudget = 4
+    for _, s in ipairs(list) do
+        if resetBudget <= 0 then break end
+        local n = s:GetFName():ToString()
+        local wantSet = wantBySpawner[n]
+        local okH, have = pcall(installed, s, im, sm)
+        if okH and #have > 0 then
+            local extra = false
+            for _, h in ipairs(have) do
+                if not (wantSet and wantSet[h]) then extra = true; break end
+            end
+            if extra then
+                local rkey = "R:" .. s:GetFullName()
+                local tr = tries[rkey]
+                if not (tr and os.clock() < tr.at) then
+                    resetBudget = resetBudget - 1
+                    M.applying = true
+                    pcall(s.ResetUpgrades, s)
+                    local okA, after = pcall(installed, s, im, sm)
+                    local stillExtra = false
+                    for _, h in ipairs(okA and after or {}) do
+                        if not (wantSet and wantSet[h]) then stillExtra = true; break end
+                    end
+                    if stillExtra then
+                        pcall(function()
+                            local a = {}
+                            s:GetUpgradeArchetype(a)
+                            if a.Archetype and a.Archetype:IsValid() then
+                                local item = im:FindOrCreateGarageUpgradeSlot(a.Archetype, s.StationInstallTag):GetItem(0)
+                                if item and item:IsValid() then
+                                    local sl = sm:GetStatusEffects(item)
+                                    for i = 1, #sl do
+                                        local ef = sl[i]:get()
+                                        if ef and ef:IsValid() then
+                                            local cp = ef:GetClass():GetFullName():gsub("^%S+ ", "")
+                                            if not (wantSet and wantSet[cp]) then pcall(sm.RemoveStatusEffect, sm, ef) end
+                                        end
+                                    end
+                                end
+                            end
+                        end)
+                        pcall(s.ResetUpgrades, s)
+                        okA, after = pcall(installed, s, im, sm)
+                        stillExtra = false
+                        for _, h in ipairs(okA and after or {}) do
+                            if not (wantSet and wantSet[h]) then stillExtra = true; break end
+                        end
+                    end
+                    M.applying = false
+                    local prefix = s:GetFullName()
+                    for k in pairs(done) do if k:sub(1, #prefix) == prefix then done[k] = nil end end
+                    if not stillExtra then
+                        tries[rkey] = nil
+                        log("PT|garage reset stale upgrades on %s (%d -> %d)", n, #have, okA and #after or 0)
+                        local okP, prog = pcall(require, "progression")
+                        if okP and prog.reapplyWb then prog.reapplyWb() end
+                    else
+                        local k = (tr and tr.n or 0) + 1
+                        tries[rkey] = { n = k, at = os.clock() + (k >= 4 and 3600 or 2 ^ k) }
+                    end
+                end
+            end
+        end
+    end
+    -- Pass 2: install wanted upgrades from the host (2 per 500 ms tick so joining a long save never freezes).
     local budget = 2
     for line in data:gmatch("[^\n]+") do
         if budget <= 0 then return end
@@ -228,12 +304,14 @@ local function applyUpgrades(data)
                     if not present and cls and cls:IsValid() then
                         budget = budget - 1
                         M.applying = true -- stations.lua: this install is the host's, not the guest's own
-                        pcall(s.InstallSpecificUpgrade, s, cls, true)
+                        -- Silent during initial garage join baseline; full native scaffold/build VFX for live installs!
+                        local suppressVfx = not baselineUpDone
+                        pcall(s.InstallSpecificUpgrade, s, cls, suppressVfx)
                         M.applying = false
                         local okNow, after = pcall(installed, s, im, sm)
                         for _, h in ipairs(okNow and after or {}) do if h == c then present = true end end
                         if present then
-                            log("PT|garage installed %s on %s", c:match("[^.]+$"), n)
+                            log("PT|garage installed %s on %s (vfx=%s)", c:match("[^.]+$"), n, tostring(not suppressVfx))
                             local okP, prog = pcall(require, "progression")
                             if okP and prog.reapplyWb then prog.reapplyWb() end -- the install counted itself into the copied WB.GarageUpgrades tags
                         else
@@ -251,6 +329,7 @@ local function applyUpgrades(data)
             end
         end
     end
+    if budget > 0 then baselineUpDone = true end
 end
 
 local last, lastSent, lastUp, lastUpSent, lastUpCheck = nil, 0, nil, 0, 0
@@ -310,7 +389,113 @@ local function guestTick()
     end
 end
 
-RegisterLoadMapPostHook(function() done, tries, screenOn = {}, {}, nil end)
+RegisterLoadMapPreHook(function() want, wantUp, last, lastUp, done, tries, screenOn, baselineUpDone = nil, nil, nil, nil, {}, {}, nil, false end)
+RegisterLoadMapPostHook(function() done, tries, screenOn, baselineUpDone, mapLoadedAt = {}, {}, nil, false, os.clock() end)
+
+-- Instant live garage upgrade build animation (Host -> Guests, 0 ms latency):
+-- When Host builds a new station/upgrade in the garage (SuppressBuildVFX == false), push g.garage.live immediately so
+-- Guests run InstallSpecificUpgrade(cls, false) and see the full native BP_scaffoldAssetBuild hologram + audio!
+local liveUpHooked, suppressLiveBroadcast = false, false
+function M.broadcastLive(name, clsPath, excludePc)
+    if not M.enabled or safety.guest() then return end
+    local payload = name .. "\t" .. clsPath
+    for _, g in ipairs(net.guests()) do
+        if not excludePc or g:GetAddress() ~= excludePc:GetAddress() then
+            pcall(net.toGuest, g, "g.garage.live", payload)
+        end
+    end
+    lastUpCheck = 0
+end
+local function hookHostUpgrade()
+    if liveUpHooked or not live(FindFirstOf("BP_GarageInstallation_Spawner_C")) then return end
+    local ok = pcall(RegisterHook, "/Game/Gameplay/CarGarage/BP_GarageInstallation_Spawner.BP_GarageInstallation_Spawner_C:InstallSpecificUpgrade", function(self, cls, suppress)
+        if not M.enabled or suppressLiveBroadcast or safety.guest() or not safety.active() then return end
+        if #net.guests() == 0 or os.clock() - mapLoadedAt < 4 then return end
+        local okS, sup = pcall(function() return suppress:get() end)
+        if okS and sup == true then return end -- load/debug restore, not a live build
+        local s, c = self:get(), cls:get()
+        if not (live(s) and live(c)) then return end
+        local name = s:GetFName():ToString()
+        local cp = c:GetFullName():gsub("^%S+ ", "")
+        M.broadcastLive(name, cp, nil)
+        log("PT|garage live upgrade pushed %s on %s", cp:match("[^.]+$"), name)
+    end)
+    liveUpHooked = ok
+end
+function M.setSuppressLive(v) suppressLiveBroadcast = v == true end
+
+net.on("g.garage.live", function(_, data)
+    if not (M.enabled and safety.guest()) then return end
+    local name, cp = data:match("^([^\t]+)\t(.+)$")
+    if not (name and cp) then return end
+    try("live upgrade", function()
+        local im, sm = managers()
+        if not im then return end
+        local target
+        for _, s in ipairs(spawners()) do
+            if s:GetFName():ToString() == name then target = s; break end
+        end
+        if not target then return end
+        local okH, have = pcall(installed, target, im, sm)
+        for _, h in ipairs(okH and have or {}) do if h == cp then return end end
+        local cls = StaticFindObject(cp)
+        if not (cls and cls:IsValid()) then cls = LoadAsset(cp) end
+        if not (cls and cls:IsValid()) then return end
+        M.applying = true
+        pcall(target.InstallSpecificUpgrade, target, cls, false) -- SuppressBuildVFX = false -> plays full build scaffold + VFX + SFX!
+        M.applying = false
+        done[target:GetFullName() .. cp] = true
+        baselineUpDone = true
+        log("PT|garage live build VFX %s on %s", cp:match("[^.]+$"), name)
+        local okP, prog = pcall(require, "progression")
+        if okP and prog.reapplyWb then prog.reapplyWb() end
+    end)
+end)
+
+-- Route Planner wall map (BP_RunPlanner_MapTable_2_C): when either Host or Guest activates the map board,
+-- activate it on both sides so the screen rolls down and the projector lights up for everyone!
+local mapActivated, mapSentAt = false, 0
+RegisterLoadMapPreHook(function() mapActivated, mapSentAt = false, 0 end)
+local function activateMapBoard()
+    for _, m in ipairs(FindAllOf("BP_RunPlanner_MapTable_2_C") or {}) do
+        if live(m) and not m:GetFullName():find("/Engine/Transient", 1, true) then
+            if not m.HasBeenActivated then
+                pcall(function() m:Activate() end)
+                log("PT|garage activated Route Planner map board from peer")
+            end
+        end
+    end
+end
+local function syncMapBoard()
+    local isGuest = safety.guest()
+    for _, m in ipairs(FindAllOf("BP_RunPlanner_MapTable_2_C") or {}) do
+        if live(m) and not m:GetFullName():find("/Engine/Transient", 1, true) then
+            local active = (m.HasBeenActivated == true) or (m.interacting == true)
+            if active and not mapActivated then
+                mapActivated = true
+                mapSentAt = os.clock()
+                if isGuest then net.toHost("g.garage.map", "1") else net.toGuests("g.garage.map", "1") end
+                log("PT|garage broadcast Route Planner map activated")
+            elseif mapActivated and not m.HasBeenActivated then
+                pcall(function() m:Activate() end)
+            elseif not isGuest and mapActivated and os.clock() - mapSentAt > 6 then
+                mapSentAt = os.clock()
+                net.toGuests("g.garage.map", "1")
+            end
+            break
+        end
+    end
+end
+net.on("g.garage.map", function(pc, data)
+    if not M.enabled or data ~= "1" then return end
+    mapActivated = true
+    pcall(activateMapBoard)
+    if not safety.guest() then
+        for _, g in ipairs(net.guests()) do
+            if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.garage.map", "1") end
+        end
+    end
+end)
 
 -- The guest presses the back-door button: its own press plays the button animation locally and sends g.garage.btn
 -- to the host, which presses its button and streams exact switch + 30 Hz door position back to all guests.
@@ -365,6 +550,8 @@ end)
 LoopInGameThreadWithDelay(500, function()
     if not M.enabled or not netted() then last, want = nil, nil return end
     try("hook", hookButton)
+    try("uphook", hookHostUpgrade)
+    try("mapboard", syncMapBoard)
     if safety.guest() then try("guest", guestTick) elseif safety.active() then try("host", hostTick) end
 end)
 

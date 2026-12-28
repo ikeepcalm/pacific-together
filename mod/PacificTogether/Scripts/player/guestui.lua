@@ -91,7 +91,8 @@ RegisterLoadMapPostHook(function() loading, loadedAt = nil, os.clock() end)
 -- state ---------------------------------------------------------------------------------------------------------------------
 local function seated(me)
     local p = me:GetAttachParentActor()
-    return valid(p) and p:GetClass():GetFName():ToString() == "BP_PlayerCarNew_C"
+    local cls = valid(p) and p:GetClass():GetFName():ToString()
+    return cls == "BP_PlayerCarNew_C" or cls == "BP_PlayerCar_Intro_C"
 end
 
 local wasSeated, stillSince = nil, nil

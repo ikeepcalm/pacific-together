@@ -12,7 +12,14 @@ local UEHelpers = require("UEHelpers")
 local log = common.log
 
 local M = { enabled = os.getenv("PT_MUTATE") ~= "noanomvis", rot = os.getenv("PT_MUTATE") ~= "nobollardyaw" } -- nobollardyaw: the guest ignores the root rotation
-local CLASSES = { "BP_Hazard_RockPounder_C", "BP_Hazard_ImpactSpear_C", "BP_Hazard_Bollard_C", "BP_Hazard_Spore_C", "BP_Hazard_BombRock_C", "BP_Boon_LootCreature_C" }
+local CLASSES = {
+    "BP_Hazard_RockPounder_C", "BP_Hazard_ImpactSpear_C", "BP_Hazard_Bollard_C", "BP_Hazard_Spore_C",
+    "BP_Hazard_BombRock_C", "BP_Boon_LootCreature_C",
+    -- v3 expanded articulated/moving anomaly coverage (0 B/s when idle: only changed components transmit)
+    "BP_Hazard_FallingPillar_C", "BP_Hazard_Swarmer_Base_C", "BP_Hazard_CarSeeker_C",
+    "BP_Hazard_GopherMine_Base_C", "BP_Hazard_RockFlinger_C", "BP_Hazard_Bouncing_Base_C",
+    "BP_Hazard_BulletHell_Bullet_C",
+}
 local NEAR = 15000 -- uu from any player
 local function live(o) return o:IsValid() and not o:HasAnyInternalFlags(EInternalObjectFlags.PendingKill) and not o:GetFullName():find("Default__", 1, true) end
 local function try(what, fn, ...)
@@ -43,6 +50,7 @@ end
 
 local hostList, hostAt, sent, homes, beat = {}, -99, {}, {}, 0
 RegisterLoadMapPreHook(function() hostList, hostAt, sent, homes = {}, -99, {}, {} end)
+function M.invalidate() hostAt = -99 end
 
 local function players()
     local r = {}
@@ -118,9 +126,14 @@ end)
 
 -- ---------------------------------------------------------------- guest
 
-local copies, copiesAt, claim, taken, state = {}, -99, {}, {}, {} -- claim[host home key] = copy; taken[copy address] = true; state[address] = { names, vals, off }
+local copies, copiesAt, claim, taken, state = {}, -99, {}, {}, {} -- claim[host home key] = copy; taken[copy address] = true; state[address] = { o, names, vals, tgt, cur, off, rootTgt, rootCur, activeUntil }
 local pending = {}
 RegisterLoadMapPostHook(function() copies, copiesAt, claim, taken, state, pending = {}, -99, {}, {}, {}, {} end)
+
+local function angLerp(a, b, k)
+    local d = ((b - a + 180) % 360) - 180
+    return a + d * k
+end
 
 -- The copy a host hazard (identified by its first-seen position hx, hy) stands for. A level-placed one has not moved: its copy is at the row's
 -- root rx, ry (within 80 uu) at once. A spawned one may not match (Spore, Tumbler, Pufferfish move before either side sees it, a spawned spear's copy
@@ -152,6 +165,7 @@ end
 net.on("g.anomvis", function(_, data)
     if not (M.enabled and safety.guest()) then return end
     try("recv", function()
+        local now = os.clock()
         for line in data:gmatch("[^\n]+") do
             local f = {}
             for v in line:gmatch("[^\t]+") do f[#f + 1] = v end
@@ -159,8 +173,10 @@ net.on("g.anomvis", function(_, data)
             if o and live(o) then
                 local key = o:GetAddress()
                 local st = state[key]
+                local firstSeen = false
                 if not st then
-                    st = { names = {}, vals = {}, off = {} }
+                    firstSeen = true
+                    st = { o = o, names = {}, vals = {}, tgt = {}, cur = {}, off = {}, activeUntil = now + 0.5 }
                     state[key] = st
                     for _, p in ipairs(parts(o)) do st.names[p.name] = p.c end
                     -- a rolling or flying root (Tumbler, Bubblegum Buddy, Pufferfish) is a body the host's physics moves: the copy's must not move itself
@@ -168,27 +184,47 @@ net.on("g.anomvis", function(_, data)
                     local okb, sim = pcall(function() return isMesh(rc) and rc.BodyInstance.bSimulatePhysics end)
                     if okb and sim then rc:SetSimulatePhysics(false) end
                 end
-                local l, to = o:K2_GetActorLocation(), { X = tonumber(f[3]), Y = tonumber(f[4]), Z = tonumber(f[5]) }
-                if (l.X - to.X) ^ 2 + (l.Y - to.Y) ^ 2 + (l.Z - to.Z) ^ 2 > 1 then o:K2_SetActorLocation(to, false, {}, true) end
-                local r, tr = o:K2_GetActorRotation(), { Pitch = (tonumber(f[6]) or 0), Yaw = (tonumber(f[7]) or 0), Roll = (tonumber(f[8]) or 0) }
-                if M.rot and math.abs(r.Pitch - tr.Pitch) + math.abs(r.Yaw - tr.Yaw) + math.abs(r.Roll - tr.Roll) > 0.5 then o:K2_SetActorRotation(tr, false) end
+                st.o = o
+                st.activeUntil = now + 0.45
+                local to = { tonumber(f[3]) or 0, tonumber(f[4]) or 0, tonumber(f[5]) or 0, tonumber(f[6]) or 0, tonumber(f[7]) or 0, tonumber(f[8]) or 0 }
+                if firstSeen or not st.rootCur then
+                    local l, r = o:K2_GetActorLocation(), o:K2_GetActorRotation()
+                    st.rootCur = { l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll }
+                    if (l.X - to[1]) ^ 2 + (l.Y - to[2]) ^ 2 + (l.Z - to[3]) ^ 2 > 1 then
+                        o:K2_SetActorLocation({ X = to[1], Y = to[2], Z = to[3] }, false, {}, true)
+                        st.rootCur[1], st.rootCur[2], st.rootCur[3] = to[1], to[2], to[3]
+                    end
+                    if M.rot and math.abs(r.Pitch - to[4]) + math.abs(r.Yaw - to[5]) + math.abs(r.Roll - to[6]) > 0.5 then
+                        o:K2_SetActorRotation({ Pitch = to[4], Yaw = to[5], Roll = to[6] }, false)
+                        st.rootCur[4], st.rootCur[5], st.rootCur[6] = to[4], to[5], to[6]
+                    end
+                end
+                st.rootTgt = to
                 for i = 9, #f do
                     local name, nums = f[i]:match("^(.-)=(.*)$")
                     local c = name and st.names[name]
                     if c and c:IsValid() then
                         local v = {}
                         for x in nums:gmatch("[^,]+") do v[#v + 1] = tonumber(x) or 0 end
-                        local old = st.vals[name] or {}
-                        local function moved(a, b) for j = a, b do if math.abs((old[j] or 1e9) - v[j]) > 0.05 then return true end end end
-                        if v[11] == 1 then -- host's body simulates: the guest's must not (it would roll or fall on its own)
-                            if not st.off[name] then st.off[name] = true; c:SetSimulatePhysics(false) end
-                            if moved(1, 6) then c:K2_SetWorldLocationAndRotation({ X = v[1], Y = v[2], Z = v[3] }, { Pitch = v[4], Yaw = v[5], Roll = v[6] }, false, {}, true) end
-                        else
-                            if moved(1, 3) then c:K2_SetRelativeLocation({ X = v[1], Y = v[2], Z = v[3] }, false, {}, true) end
-                            if moved(4, 6) then c:K2_SetRelativeRotation({ Pitch = v[4], Yaw = v[5], Roll = v[6] }, false, {}, true) end
+                        local old = st.vals[name]
+                        if v[11] == 1 and not st.off[name] then
+                            st.off[name] = true
+                            pcall(c.SetSimulatePhysics, c, false)
                         end
-                        if moved(7, 9) then c:SetRelativeScale3D({ X = v[7], Y = v[8], Z = v[9] }) end
-                        if moved(10, 10) then c:SetVisibility(v[10] == 1, false) end
+                        if not old or math.abs((old[10] or -1) - v[10]) > 0.5 then
+                            pcall(c.SetVisibility, c, v[10] == 1, false)
+                        end
+                        if not st.cur[name] then
+                            st.cur[name] = { v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11] }
+                            if v[11] == 1 then
+                                pcall(c.K2_SetWorldLocationAndRotation, c, { X = v[1], Y = v[2], Z = v[3] }, { Pitch = v[4], Yaw = v[5], Roll = v[6] }, false, {}, true)
+                            else
+                                pcall(c.K2_SetRelativeLocation, c, { X = v[1], Y = v[2], Z = v[3] }, false, {}, true)
+                                pcall(c.K2_SetRelativeRotation, c, { Pitch = v[4], Yaw = v[5], Roll = v[6] }, false, {}, true)
+                            end
+                            pcall(c.SetRelativeScale3D, c, { X = v[7], Y = v[8], Z = v[9] })
+                        end
+                        st.tgt[name] = v
                         st.vals[name] = v
                         M.applied = (M.applied or 0) + 1
                     end
@@ -196,6 +232,70 @@ net.on("g.anomvis", function(_, data)
             end
         end
     end)
+end)
+
+-- 60 FPS smooth interpolation for all active articulated hazard components (v3: zero 100 ms steps, 0 CPU when idle)
+local lastVisFrame = os.clock()
+LoopInGameThreadWithDelay(16, function()
+    if not (M.enabled and safety.guest()) then lastVisFrame = os.clock(); return end
+    local now = os.clock()
+    local dt = math.min(now - lastVisFrame, 0.05)
+    lastVisFrame = now
+    local k = math.min(1, dt * 14) -- smooth convergence (~0.07 s time constant, matching 10 Hz updates)
+    for key, st in pairs(state) do
+        if now <= (st.activeUntil or 0) then
+            local o = st.o
+            if not (o and live(o)) then
+                state[key] = nil
+            else
+                pcall(function()
+                    local rc, rt = st.rootCur, st.rootTgt
+                    if rc and rt then
+                        local d2 = (rc[1] - rt[1]) ^ 2 + (rc[2] - rt[2]) ^ 2 + (rc[3] - rt[3]) ^ 2
+                        if d2 > 800 ^ 2 then
+                            rc[1], rc[2], rc[3] = rt[1], rt[2], rt[3]
+                            o:K2_SetActorLocation({ X = rc[1], Y = rc[2], Z = rc[3] }, false, {}, true)
+                        elseif d2 > 0.25 then
+                            rc[1], rc[2], rc[3] = rc[1] + (rt[1] - rc[1]) * k, rc[2] + (rt[2] - rc[2]) * k, rc[3] + (rt[3] - rc[3]) * k
+                            o:K2_SetActorLocation({ X = rc[1], Y = rc[2], Z = rc[3] }, false, {}, true)
+                        end
+                        if M.rot then
+                            local rd = math.abs(rc[4] - rt[4]) + math.abs(rc[5] - rt[5]) + math.abs(rc[6] - rt[6])
+                            if rd > 0.15 then
+                                rc[4], rc[5], rc[6] = angLerp(rc[4], rt[4], k), angLerp(rc[5], rt[5], k), angLerp(rc[6], rt[6], k)
+                                o:K2_SetActorRotation({ Pitch = rc[4], Yaw = rc[5], Roll = rc[6] }, false)
+                            end
+                        end
+                    end
+                    for name, tv in pairs(st.tgt) do
+                        local c, cv = st.names[name], st.cur[name]
+                        if c and c:IsValid() and cv then
+                            local d2 = (cv[1] - tv[1]) ^ 2 + (cv[2] - tv[2]) ^ 2 + (cv[3] - tv[3]) ^ 2
+                            local rd = math.abs(cv[4] - tv[4]) + math.abs(cv[5] - tv[5]) + math.abs(cv[6] - tv[6])
+                            local sd = math.abs(cv[7] - tv[7]) + math.abs(cv[8] - tv[8]) + math.abs(cv[9] - tv[9])
+                            local snap = d2 > 800 ^ 2
+                            if snap then
+                                for j = 1, 9 do cv[j] = tv[j] end
+                            else
+                                if d2 > 0.04 then cv[1], cv[2], cv[3] = cv[1] + (tv[1] - cv[1]) * k, cv[2] + (tv[2] - cv[2]) * k, cv[3] + (tv[3] - cv[3]) * k end
+                                if rd > 0.1 then cv[4], cv[5], cv[6] = angLerp(cv[4], tv[4], k), angLerp(cv[5], tv[5], k), angLerp(cv[6], tv[6], k) end
+                                if sd > 0.005 then cv[7], cv[8], cv[9] = cv[7] + (tv[7] - cv[7]) * k, cv[8] + (tv[8] - cv[8]) * k, cv[9] + (tv[9] - cv[9]) * k end
+                            end
+                            if tv[11] == 1 then
+                                if snap or d2 > 0.04 or rd > 0.1 then
+                                    c:K2_SetWorldLocationAndRotation({ X = cv[1], Y = cv[2], Z = cv[3] }, { Pitch = cv[4], Yaw = cv[5], Roll = cv[6] }, false, {}, true)
+                                end
+                            else
+                                if snap or d2 > 0.04 then c:K2_SetRelativeLocation({ X = cv[1], Y = cv[2], Z = cv[3] }, false, {}, true) end
+                                if snap or rd > 0.1 then c:K2_SetRelativeRotation({ Pitch = cv[4], Yaw = cv[5], Roll = cv[6] }, false, {}, true) end
+                            end
+                            if snap or sd > 0.005 then c:SetRelativeScale3D({ X = cv[7], Y = cv[8], Z = cv[9] }) end
+                        end
+                    end
+                end)
+            end
+        end
+    end
 end)
 
 return M

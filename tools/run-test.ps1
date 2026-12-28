@@ -271,7 +271,7 @@ function Start-Side($s, $life) {
     }
 }
 foreach ($s in $sides) {
-    if ($procs) { Start-Sleep 8 }
+    if ($procs) { Start-Sleep -Seconds $(if ($Scenario -eq "cutscene" -and $Mutate -eq "latewall") { 40 } else { 8 }) }
     Start-Side $s 1
 }
 # scenario directives (each handled once): kill a side's process, or start it again with the next life number

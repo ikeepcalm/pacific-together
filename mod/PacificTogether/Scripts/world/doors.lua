@@ -715,8 +715,9 @@ net.on("g.door.c", function(_, data)
     if not safety.guest() then return end
     local slot, verb = data:match("^([^|]+)|(%a+)$")
     if not (slot and verb) then return end
-    if (carDoorHold[slot] or 0) > os.clock() then return end
     local cm = carMod()
+    if (carDoorHold[slot] or 0) > os.clock() or (cm and cm.isDoorClosingLocally(slot)) then return end
+    carAngles[slot] = nil
     local car = cm and cm.theCar and cm.theCar(false)
     local part = car and cm.doorsOf and cm.doorsOf(car)[slot]
     if not live(part) then return end
@@ -737,9 +738,10 @@ end)
 
 net.on("g.door.ca", function(_, data)
     if not safety.active() or localOwnsCar() then return end
+    carAngles = {} -- each packet describes all currently moving doors
     for slot, yawStr in data:gmatch("([^=;]+)=([%-%.%d]+)") do
         local y = tonumber(yawStr)
-        if y then carAngles[slot] = y end
+        if y then carAngles[slot] = {yaw=y, at=os.clock()} end
     end
 end)
 
@@ -766,6 +768,7 @@ local function hookCarDoors()
             local slot = partSlot(part)
             if not slot then return end
             if spec.hoodOnly and slot ~= "SLOT_Hood" then return end
+            carAngles[slot] = nil
             carDoorHold[slot] = os.clock() + 0.8
             if isHost and #net.guests() > 0 then
                 net.toGuests("g.door.c", slot .. "|" .. spec.verb)
@@ -808,9 +811,11 @@ LoopInGameThreadWithDelay(50, function()
             lastAngleSent = ""
         end
     else
-        for slot, targetYaw in pairs(carAngles) do
-            local d = doors[slot]
-            if live(d) and live(d.MainMesh) and d.MainMesh:IsSimulatingPhysics(NONE) then
+        for slot, sample in pairs(carAngles) do
+            local d, targetYaw = doors[slot], sample.yaw
+            if os.clock() - sample.at > 0.25 or (carDoorHold[slot] or 0) > os.clock() or cm.isDoorClosingLocally(slot) then
+                carAngles[slot] = nil
+            elseif live(d) and live(d.MainMesh) and d.MainMesh:IsSimulatingPhysics(NONE) then
                 local curYaw = localHingeYaw(car, d)
                 if curYaw then
                     local err = wrap180(targetYaw - curYaw)

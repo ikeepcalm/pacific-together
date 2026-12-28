@@ -213,7 +213,7 @@ return function(T)
                 end})
                 check("client_parts_stable_at_start",function()
                     local c=C.car()
-                    if c.Chassis:IsSimulatingPhysics(FName("None")) or not next(initialDoors) then return false end
+                    if not c.Chassis:IsSimulatingPhysics(FName("None")) or not next(initialDoors) then return false end
                     local current=doors()
                     for name,part in pairs(initialDoors) do
                         if not part:IsValid() or not current[name] or part:GetAddress()~=current[name]:GetAddress() then return false end
@@ -222,14 +222,61 @@ return function(T)
                     end
                     return true
                 end,6)
+                check("driver_camera_lag_limited",function()
+                    local arm = C.car().SpringArm_CameraCalc
+                    return arm.bEnableCameraLag == false and arm.bDoCollisionTest == false
+                        and C.car()["CarActor Rotation Update Speed"] >= 60
+                        and math.abs(C.car().PredictiveTurnAmount_HighSpeed) <= 3
+                end,4)
                 check("drive_requested",function() return has("t.drive") end,20)
                 local origin
+                local turning, samples, worst = false,0,0
+                LoopInGameThreadWithDelay(16,function()
+                    if not turning then return end
+                    local c=C.car()
+                    local v=C.toLocal(c,c.FirstPersonCamera:K2_GetComponentLocation())
+                    worst=math.max(worst,math.abs(v.Y+45.8),math.abs(v.Z-62))
+                    samples=samples+1
+                    if T.MUTATE=="turnview" and samples<=10 then
+                        local eye=C.toLocal(c,T.localPC().PlayerCameraManager:GetCameraLocation())
+                        local nearest=999
+                        for _,ch in ipairs(FindAllOf("PDP_MainCharacter_C") or {}) do
+                            if T.inWorld(ch) and ch:GetAddress()~=T.myPawn():GetAddress() then
+                                local h=C.toLocal(c,ch.Mesh:GetSocketLocation(FName("head")))
+                                nearest=math.min(nearest,math.sqrt((h.X-v.X)^2+(h.Y-v.Y)^2+(h.Z-v.Z)^2))
+                            end
+                        end
+                        T.log("PT|eyes frame=%d eye=%.1f,%.1f,%.1f head=%.1f",samples,eye.X,eye.Y,eye.Z,nearest)
+                        T.console("Shot showui")
+                    end
+                    if samples==2 then
+                        c.Chassis:SetPhysicsLinearVelocity(C.v(0,0,0),false,FName("None"))
+                        c.Chassis:SetPhysicsAngularVelocityInDegrees(C.v(0,0,0),false,FName("None"))
+                    end
+                end)
                 add({run=function()
                     origin=C.car():K2_GetActorLocation()
-                    T.intent("g.car.drive","1 0 0 0")
+                    -- CarSync v3 takes motion from the guest's simulated chassis.
+                    local c = C.car()
+                    local f = c:GetActorForwardVector()
+                    turning=true
+                    c.Chassis:SetPhysicsLinearVelocity(C.v(f.X*2400,f.Y*2400,0),false,FName("None"))
+                    c.Chassis:SetPhysicsAngularVelocityInDegrees(C.v(0,0,125),false,FName("None"))
                 end})
                 check("guest_sees_motion",function() return moved(origin) end,6)
-                add({run=function() T.intent("g.car.drive","0 0 0 1") end})
+                add({run=function()
+                    local c = C.car()
+                    c.Chassis:SetPhysicsLinearVelocity(C.v(0,0,0),false,FName("None"))
+                    c.Chassis:SetPhysicsAngularVelocityInDegrees(C.v(0,0,0),false,FName("None"))
+                end})
+                check("driver_view_after_right_turn",function()
+                    turning=false
+                    if T.localPC().PlayerCameraManager:GetFOVAngle()<=1 then return false end
+                    T.log("PT|turn camera samples=%d worst=%.1f",samples,worst)
+                    if samples<2 or worst>12 then return false end
+                    local v=C.toLocal(C.car(),T.localPC().PlayerCameraManager:GetCameraLocation())
+                    return math.abs(v.Y+45.8)<10 and math.abs(v.Z-62)<12
+                end,3)
                 check("park_requested",function() return has("t.park") end,25)
                 add({run=function()
                     C.car():ManualActivate_Gearbox(1,true)

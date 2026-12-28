@@ -41,7 +41,7 @@ local function split(s) local r = {}; for p in s:gmatch("[^;]+") do r[#r + 1] = 
 
 local lastSent, lastCount = {}, {}
 local assetCache = {}
-RegisterLoadMapPreHook(function() assetCache = {} end)
+RegisterLoadMapPreHook(function() assetCache, lastSent, lastCount = {}, {}, {} end)
 local function loadAsset(p)
     if not p or p == "-" then return nil end
     local c = assetCache[p]
@@ -189,16 +189,22 @@ local function snapSection(sec, force)
     return list
 end
 
+local wbGen = 0
 local function send(sec, list, to)
-    local i, n = 1, #list
+    local chunks, i, n = {}, 1, #list
     repeat
         local buf, len = {}, 0
         while i <= n and len + #list[i] + 1 <= CHUNK do buf[#buf + 1] = list[i]; len = len + #list[i] + 1; i = i + 1 end
         if #buf == 0 and i <= n then i = i + 1 end -- one entry larger than a chunk cannot happen with paths; skip rather than loop
-        local data = table.concat(buf, ";")
-        if sec == "lb" then data = "@" .. n .. ";" .. data end
-        if to then net.toGuest(to, "g.prog." .. sec, data) else net.toGuests("g.prog." .. sec, data) end
+        chunks[#chunks + 1] = table.concat(buf, ";")
     until i > n
+    if sec == "wb" or sec == "un" or sec == "lb" then wbGen = wbGen + 1 end
+    local total = #chunks
+    for idx = 1, total do
+        local data = chunks[idx]
+        if sec == "wb" or sec == "un" or sec == "lb" then data = string.format("@%d:%d/%d;%s", wbGen, idx, total, data) end
+        if to then net.toGuest(to, "g.prog." .. sec, data) else net.toGuests("g.prog." .. sec, data) end
+    end
 end
 
 local SECTIONS = { "wb", "rt", "un", "pu", "lb" }
@@ -298,18 +304,40 @@ local got = false
 
 -- the host's tags as last received (a section comes in several chunks): garage.lua's InstallSpecificUpgrade on the guest counts
 -- its installs on top of the copied WB.GarageUpgrades.* values (Inventory.InstallCount 8 vs the host's 4), so they are written again
-local hostWb = {}
-RegisterLoadMapPreHook(function() hostWb = {} end)
+local hostWb, wbBatch = {}, nil
+RegisterLoadMapPreHook(function() hostWb, wbBatch = {}, nil end)
 local function applyWb(data)
     local m = pm()
     if not m then return end
-    for _, e in ipairs(split(data or "")) do
-        local tag, v = e:match("^([%w_%.]+)=(%-?[%d%.]+)$")
-        if tag and tonumber(v) then hostWb[tag] = tonumber(v) end
+    local prune = false
+    local raw = data or ""
+    local gen, idx, tot, body = raw:match("^@(%d+):(%d+)/(%d+);(.*)$")
+    if gen then
+        gen, idx, tot = tonumber(gen), tonumber(idx), tonumber(tot)
+        if not wbBatch or wbBatch.gen ~= gen then
+            wbBatch = { gen = gen, tot = tot, seen = {}, got = 0, map = {} }
+        end
+        if not wbBatch.seen[idx] then
+            wbBatch.seen[idx] = true
+            wbBatch.got = wbBatch.got + 1
+            for _, e in ipairs(split(body)) do
+                local tag, v = e:match("^([%w_%.]+)=(%-?[%d%.]+)$")
+                if tag and tonumber(v) then wbBatch.map[tag] = tonumber(v) end
+            end
+        end
+        if wbBatch.got < wbBatch.tot then return end
+        hostWb = wbBatch.map
+        wbBatch = nil
+        prune = true
+    else
+        for _, e in ipairs(split(raw)) do
+            local tag, v = e:match("^([%w_%.]+)=(%-?[%d%.]+)$")
+            if tag and tonumber(v) then hostWb[tag] = tonumber(v) end
+        end
     end
     local w, have = m.GlobalWhiteboard, {}
     w.Entries:ForEach(function(k, v) have[k:get().TagName:ToString()] = v:get() end)
-    local n = 0
+    local n, cleared = 0, 0
     for tag, v in pairs(hostWb) do
         if not skipTag(tag) and (have[tag] == nil or math.abs(have[tag] - v) > 0.001) then
             w:SetTagFloat({ TagName = FName(tag) }, v)
@@ -317,21 +345,73 @@ local function applyWb(data)
             if n <= 3 then log("PT|prog guest tag %s %s -> %.2f", tag, tostring(have[tag]), v) end
         end
     end
-    if n > 0 then log("PT|prog guest whiteboard %d tags set", n) end
+    if prune then
+        for tag in pairs(have) do
+            if not skipTag(tag) and hostWb[tag] == nil then
+                pcall(w.ClearTag, w, { TagName = FName(tag) })
+                cleared = cleared + 1
+            end
+        end
+    end
+    if n > 0 or cleared > 0 then log("PT|prog guest whiteboard %d tags set, %d stale cleared", n, cleared) end
 end
 
-local unFirst -- os.clock() of the first graph chunk since the map load: the join's full graph (several chunks) stays quiet
-RegisterLoadMapPostHook(function() unFirst = nil end)
+local unFirst, unBatch -- os.clock() of the first graph chunk since the map load: the join's full graph stays quiet
+RegisterLoadMapPreHook(function() unBatch = nil end)
+RegisterLoadMapPostHook(function() unFirst, unBatch = nil, nil end)
 local function applyUn(data)
     local g = gstate()
     if not g then return end
+    local raw = data or ""
+    local prune, entries = false, nil
+    local gen, idx, tot, body = raw:match("^@(%d+):(%d+)/(%d+);(.*)$")
+    if gen then
+        gen, idx, tot = tonumber(gen), tonumber(idx), tonumber(tot)
+        if not unBatch or unBatch.gen ~= gen then
+            unBatch = { gen = gen, tot = tot, seen = {}, got = 0, list = {} }
+        end
+        if not unBatch.seen[idx] then
+            unBatch.seen[idx] = true
+            unBatch.got = unBatch.got + 1
+            for _, e in ipairs(split(body)) do unBatch.list[#unBatch.list + 1] = e end
+        end
+        if unBatch.got < unBatch.tot then return end
+        entries = unBatch.list
+        unBatch = nil
+        prune = true
+    else
+        entries = split(raw)
+    end
     unFirst = unFirst or os.clock()
     local loud = os.clock() - unFirst > 5
     local have = { U = {}, P = {} }
     g.UnlockedNodes:ForEach(function(n) have.U[path(n:get())] = true end)
     g.PurchasedNodes:ForEach(function(n) have.P[path(n:get())] = true end)
+    local resetDone = false
+    if prune then
+        local want = { U = {}, P = {} }
+        for _, e in ipairs(entries) do
+            local kind, p = e:sub(1, 1), e:sub(2)
+            if want[kind] then want[kind][p] = true end
+        end
+        local hasExtra = false
+        for p in pairs(have.U) do if not want.U[p] then hasExtra = true; break end end
+        if not hasExtra then
+            for p in pairs(have.P) do if not want.P[p] then hasExtra = true; break end end
+        end
+        if hasExtra then
+            pcall(function() g:Reset() end)
+            pcall(function() g.UnlockedNodes:Empty() end)
+            pcall(function() g.PurchasedNodes:Empty() end)
+            have = { U = {}, P = {} }
+            g.UnlockedNodes:ForEach(function(n) have.U[path(n:get())] = true end)
+            g.PurchasedNodes:ForEach(function(n) have.P[path(n:get())] = true end)
+            loud = false
+            resetDone = true
+        end
+    end
     local nu, miss = 0, 0
-    for _, e in ipairs(split(data)) do
+    for _, e in ipairs(entries) do
         local kind, p = e:sub(1, 1), e:sub(2)
         if have[kind] and not have[kind][p] then
             local node = StaticFindObject(p)
@@ -340,13 +420,20 @@ local function applyUn(data)
                 -- after the first sync the game's own events run, like the host's unlock: the guest's benches and crafting
                 -- lists refresh (playtest 2026-11-01: new blueprints only showed after a rejoin)
                 if kind == "U" then g:UnlockNode(node, not loud) else g:MarkAsPurchased(node) end
+                have[kind][p] = true
                 nu = nu + 1
             else
                 miss = miss + 1
             end
         end
     end
-    if nu > 0 or miss > 0 then log("PT|prog guest unlock graph %d nodes set, %d not found", nu, miss) end
+    if resetDone then
+        local im = FindFirstOf("BP_InventoryManager_C")
+        if valid(im) then pcall(function() im:ClearRecipeCache() end) end
+        log("PT|prog guest reset stale unlock graph -> %d nodes set, %d not found", nu, miss)
+    elseif nu > 0 or miss > 0 then
+        log("PT|prog guest unlock graph %d nodes set, %d not found", nu, miss)
+    end
 end
 
 local function refreshRouteUI(rs)
@@ -559,30 +646,99 @@ local function applyRtm(data)
     return next(byName) ~= nil
 end
 
-local lbSeen, lbCount, lbExpected, lbReady = {}, 0, nil, false
-RegisterLoadMapPostHook(function() lbSeen, lbCount, lbExpected, lbReady = {}, 0, nil, false end)
+local lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
+local hadGuestSession = false
+RegisterLoadMapPreHook(function() lbBatch = nil end)
+RegisterLoadMapPostHook(function()
+    lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
+    -- Clear guest-local WB.Statistics.* counters when returning to Main Menu so a fresh save starts clean.
+    local w = UEHelpers.GetWorld()
+    if hadGuestSession and valid(w) and w:GetFName():ToString() == "RB_MainMenu" then
+        hadGuestSession = false
+        local m = pm()
+        local wb = m and m.GlobalWhiteboard
+        if valid(wb) then
+            local stats = {}
+            pcall(function()
+                wb.Entries:ForEach(function(k)
+                    local tag = k:get().TagName:ToString()
+                    if tag:find("^WB%.Statistics%.") then stats[#stats + 1] = tag end
+                end)
+            end)
+            for _, tag in ipairs(stats) do pcall(wb.ClearTag, wb, { TagName = FName(tag) }) end
+            if #stats > 0 then log("PT|prog cleared %d stale guest WB.Statistics tags on menu", #stats) end
+        end
+    end
+end)
 local function applyLb(data)
     local m = pm()
     local lb = m and m.LogBook
     if not valid(lb) then return end
-    local have = {}
-    for i = 1, #lb.Entries do local o = lb.Entries[i].DataObject; if valid(o) then have[path(o)] = true end end
-    local rows = split(data)
-    local expected = tonumber((rows[1] or ""):match("^@(%d+)$"))
-    if expected then lbExpected = expected end
+    hadGuestSession = true
+    local raw = data or ""
+    local prune, entries = false, nil
+    local gen, idx, tot, body = raw:match("^@(%d+):(%d+)/(%d+);(.*)$")
+    if gen then
+        gen, idx, tot = tonumber(gen), tonumber(idx), tonumber(tot)
+        if not lbBatch or lbBatch.gen ~= gen then
+            lbBatch = { gen = gen, tot = tot, seen = {}, got = 0, list = {} }
+        end
+        if not lbBatch.seen[idx] then
+            lbBatch.seen[idx] = true
+            lbBatch.got = lbBatch.got + 1
+            for _, e in ipairs(split(body)) do lbBatch.list[#lbBatch.list + 1] = e end
+        end
+        if lbBatch.got < lbBatch.tot then return end
+        entries = lbBatch.list
+        lbBatch = nil
+        prune = true
+    else
+        entries = split(raw)
+        local expected = tonumber((entries[1] or ""):match("^@(%d+)$"))
+        if expected then lbExpected = expected end
+    end
+    local have, haveCount = {}, 0
+    for i = 1, #lb.Entries do
+        local o = lb.Entries[i].DataObject
+        if valid(o) then have[path(o)] = true; haveCount = haveCount + 1 end
+    end
+    local hasExtra = false
+    if prune then
+        local want = {}
+        for _, p in ipairs(entries) do want[p] = true end
+        for p in pairs(have) do if not want[p] then hasExtra = true; break end end
+    end
     local muted = {}
-    if lbExpected and not lbReady and os.getenv("PT_MUTATE") ~= "noprogressquiet" and PTNative_Mute then
+    if (hasExtra or not lbReady) and os.getenv("PT_MUTATE") ~= "noprogressquiet" and PTNative_Mute then
         -- Native AddEntry broadcasts this widget delegate; restored history must not look like hundreds of new discoveries.
         for _, w in ipairs(FindAllOf("UMG_LogBook_NotifMain_C") or {}) do
             if valid(w) and PTNative_Mute(w:GetAddress(), "OnLogbookEntryAdded") then muted[#muted + 1] = w end
         end
     end
     local ok, err = pcall(function()
-        for _, p in ipairs(rows) do
+        if hasExtra then
+            pcall(function() lb:Reset() end)
+            pcall(function() lb:Clear() end)
+            pcall(function() lb.Entries:Empty() end)
+            have = {}
+            local added = 0
+            for _, p in ipairs(entries) do
+                local o = StaticFindObject(p)
+                if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
+                if valid(o) then
+                    if pcall(function() lb:AddEntry(o) end) then have[p] = true; added = added + 1 end
+                end
+            end
+            log("PT|prog guest reset stale logbook (%d -> %d)", haveCount, added)
+            lbReady = true
+            return
+        end
+        for _, p in ipairs(entries) do
             if p:sub(1, 1) ~= "@" then
                 if not lbSeen[p] then lbSeen[p], lbCount = true, lbCount + 1 end
                 if not have[p] then
                     local o = StaticFindObject(p)
+                    if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
                     if valid(o) then
                         local added = pcall(function() lb:AddEntry(o) end)
                         if added then have[p] = true end
@@ -593,15 +749,45 @@ local function applyLb(data)
     end)
     for _, w in ipairs(muted) do PTNative_Unmute(w:GetAddress()) end
     if not ok then error(err) end
-    if lbExpected and lbCount >= lbExpected then lbReady = true end
+    if prune or (lbExpected and lbCount >= lbExpected) then lbReady = true end
 end
 
 local function applyPu(data)
     local c = mcm()
     if not c then return end
-    local have = {}
-    c.PlayerUpgradesUnlocked:ForEach(function(_, o) local a = o:get(); if valid(a) then have[path(a)] = true end end)
-    for _, p in ipairs(split(data)) do
+    local wantList, wantSet = split(data or ""), {}
+    for _, p in ipairs(wantList) do wantSet[p] = true end
+    local have, haveCount, hasExtra = {}, 0, false
+    c.PlayerUpgradesUnlocked:ForEach(function(_, o)
+        local a = o:get()
+        if valid(a) then
+            local p = path(a)
+            have[p] = true
+            haveCount = haveCount + 1
+            if not wantSet[p] then hasExtra = true end
+        end
+    end)
+    if hasExtra then
+        -- Prune stale character upgrades (8-slot hotbar, large backpack, gloves/armor/rad curves) from a previous save!
+        pcall(function() c.PlayerUpgradesUnlocked:Empty() end)
+        have = {}
+        local added = 0
+        for _, p in ipairs(wantList) do
+            local o = StaticFindObject(p)
+            if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
+            if valid(o) then
+                pcall(c["Add Player Upgrade"], c, o)
+                have[p] = true
+                added = added + 1
+            end
+        end
+        if added == 0 then
+            pcall(function() c:RebuildPlayerUpgrades() end)
+        end
+        log("PT|prog guest reset stale player upgrades (%d -> %d)", haveCount, added)
+        return
+    end
+    for _, p in ipairs(wantList) do
         if not have[p] then
             local o = StaticFindObject(p)
             if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end

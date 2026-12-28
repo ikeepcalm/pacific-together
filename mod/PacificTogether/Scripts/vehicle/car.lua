@@ -172,6 +172,25 @@ local function readPart(c)
 end
 local function num(v) return v and string.format("%.1f", v) or "-" end
 
+function M.readInstProps(it)
+    if not valid(it) then return nil, nil, nil end
+    local ok, s = pcall(require("ids").spec, it)
+    if not (ok and type(s) == "string") then return nil, nil, nil end
+    return tonumber(s:match(":h(-?[%d%.e+-]+)")), tonumber(s:match(":f(-?[%d%.e+-]+)")), tonumber(s:match(":b(-?[%d%.e+-]+)"))
+end
+
+function M.writeInstProps(it, h, f, b)
+    if not valid(it) or (h == nil and f == nil and b == nil) then return end
+    pcall(function()
+        local ids = require("ids")
+        local s = ids.path(it.Archetype)
+        if h ~= nil then s = s .. string.format(":h%.5g", h) end
+        if f ~= nil then s = s .. string.format(":f%.5g", f) end
+        if b ~= nil then s = s .. string.format(":b%.5g", b) end
+        ids.setProps(it, s)
+    end)
+end
+
 -- Passenger seat, ARC, and map screen are baked natively in PT_Coop_P.pak.
 
 -- doors and the rear hatch (BP_CarPart_Door_Base on SLOT_*Door / Slot_Trunk): slot name -> part
@@ -285,6 +304,12 @@ local function sample(car, cm)
                 local h, f, b
                 local m = manifestation(cm, name)
                 if m then h, f, b = readPart(propComps(m)) end
+                if h == nil or f == nil or b == nil then
+                    local ih, ifl, ib = M.readInstProps(it)
+                    if h == nil then h = ih end
+                    if f == nil then f = ifl end
+                    if b == nil then b = ib end
+                end
                 local seStr = ""
                 if valid(sm) then
                     local okSe, list = pcall(function() return sm:GetStatusEffects(it) end)
@@ -619,6 +644,54 @@ local exits, lastNativeSeat, helloFor = {}, "", nil
 function M.isGuestDriver(char)
     return valid(char) and driverGuest == char:GetFullName() and seated[driverGuest] == "D"
 end
+-- The native camera takes its vertical position from this spring arm's
+-- socket. Keep its lag within the cabin when the guest's chassis is corrected.
+local guestCameraLag
+local function limitGuestCameraLag(arm, driverCar)
+    local previous = guestCameraLag
+    if previous then
+        local oldArm = common.resolve(previous.lease)
+        local oldCar = previous.car and common.resolve(previous.car)
+        if same(oldArm,arm) and ((not driverCar and not oldCar) or same(oldCar,driverCar)) then return end
+        if valid(oldArm) then
+            oldArm.CameraLagMaxDistance = previous.distance
+            oldArm.bEnableCameraLag = previous.lag
+            oldArm.bDoCollisionTest = previous.probe
+        end
+        if valid(oldCar) then
+            oldCar["CarActor Rotation Update Speed"] = previous.speed
+            oldCar.PredictiveTurnAmount_HighSpeed = previous.turn
+        end
+        guestCameraLag = nil
+    end
+    if not valid(arm) then return end
+    local lease = common.lease(arm)
+    if not lease then return end
+    local distance = arm.CameraLagMaxDistance
+    guestCameraLag = {lease=lease, distance=distance, lag=arm.bEnableCameraLag, probe=arm.bDoCollisionTest}
+    -- A spring-arm collision sweep runs after lag clamping. In the driver's
+    -- enclosed cabin its socket must stay on the chassis even on a hard turn.
+    if driverCar then
+        arm.bDoCollisionTest = false
+        arm.bEnableCameraLag = false
+    elseif arm.bEnableCameraLag and (distance <= 0 or distance > 5) then
+        arm.CameraLagMaxDistance = 5
+    end
+    -- The wagon adds delayed chassis yaw and steering anticipation independently
+    -- of vertical spring lag. Keep free look intact during high-speed steering.
+    if driverCar then
+        local speed,turn = driverCar["CarActor Rotation Update Speed"],driverCar.PredictiveTurnAmount_HighSpeed
+        local carLease = common.lease(driverCar)
+        if carLease and type(speed)=="number" and type(turn)=="number" then
+            guestCameraLag.speed,guestCameraLag.turn,guestCameraLag.car = speed,turn,carLease
+            driverCar["CarActor Rotation Update Speed"] = math.max(speed,60)
+            driverCar.PredictiveTurnAmount_HighSpeed = math.max(-3,math.min(3,turn))
+            log("PT|car driver camera rotation speed %.1f high-speed turn %.1f",speed,turn)
+        end
+    end
+end
+RegisterLoadMapPreHook(function() limitGuestCameraLag(nil) end)
+
 function M.recoverPassengerLook(pc, me, car, cm)
     if not (M.isRiding() and riding.seat == "P" and cm and cm.PlayerCarState == 1)
         or pc.bShowMouseCursor or not same(pc:GetViewTarget(), car)
@@ -1345,13 +1418,27 @@ local function retryHealth(name, arch, value)
         end) end
         if item and archPath(item) ~= arch then healthTargets[name] = nil; return end
         if not M.slotHeld(name) and item and cm then
+            M.writeInstProps(item, value, nil, nil)
             local m = manifestation(cm, name)
             local c = m and propComps(m)
+            if m and not (c and valid(c.h)) then
+                compCache[m:GetAddress()] = nil
+                c = propComps(m)
+            end
             local h = c and readPart(c)
-            if h and math.abs(h - value) <= 0.05 then healthTargets[name] = nil; return end
-            if h and valid(c.h) then c.h:SetHealth(value) end
+            if h and math.abs(h - value) <= 0.05 then
+                pcall(function() if valid(c.h) then c.h:UpdateDamageVisuals() end end)
+                pcall(function() cm:UpdateAggregateHealth() end)
+                healthTargets[name] = nil
+                return
+            end
+            if c and valid(c.h) then
+                pcall(function() c.h:SetHealth(value) end)
+                pcall(function() c.h:UpdateDamageVisuals() end)
+                pcall(function() cm:UpdateAggregateHealth() end)
+            end
         end
-        if target.tries < 12 then common.defer(250, retry) else healthTargets[name] = nil end
+        if target.tries < 16 then common.defer(250, retry) else healthTargets[name] = nil end
     end
     common.defer(250, retry)
 end
@@ -1439,7 +1526,9 @@ local function applyState(data)
                 local arch = archObject(want.arch)
                 if not arch then log("PT|error car archetype not found %s", want.arch); return end
                 if it then slot:RemoveAllItems({}) end
-                slot:SetItem(arch:CreateInstance(UEHelpers.GetWorldContextObject(), 0), {})
+                local inst = arch:CreateInstance(UEHelpers.GetWorldContextObject(), 0)
+                if valid(inst) then M.writeInstProps(inst, want.h, want.f, want.b) end
+                slot:SetItem(inst, {})
                 it = itemOf(slot)
                 changed = changed + 1
                 log("PT|car part installed %s %s", name, want.arch)
@@ -1454,16 +1543,27 @@ local function applyState(data)
             end
             if want.h or want.f or want.b then
                 local m = manifestation(cm, name)
-                if m then
-                    local c = propComps(m)
-                    local h, f, b = readPart(c)
-                    if want.h and (not h or math.abs(h - want.h) > 0.05) then
-                        if h and os.getenv("PT_MUTATE") ~= "healthretryonly" then c.h:SetHealth(want.h); changed = changed + 1 end
-                        retryHealth(name, want.arch, want.h)
-                    else healthTargets[name] = nil end
-                    if want.f and f and math.abs(f - want.f) > 0.05 then c.f["Set Fuel"](c.f, want.f); changed = changed + 1 end
-                    if want.b and b and math.abs(b - want.b) > 0.05 then c.b["Set Battery"](c.b, want.b); changed = changed + 1 end
-                elseif want.h then retryHealth(name, want.arch, want.h) end
+                local c = m and propComps(m) or nil
+                if m and want.h and not (c and valid(c.h)) then
+                    compCache[m:GetAddress()] = nil
+                    c = propComps(m)
+                end
+                local h, f, b
+                if c then h, f, b = readPart(c) end
+                local ih = valid(it) and M.readInstProps(it) or nil
+                if want.h and (not h or math.abs(h - want.h) > 0.05 or (ih and math.abs(ih - want.h) > 0.05)) then
+                    if valid(it) then M.writeInstProps(it, want.h, nil, nil) end
+                    if c and valid(c.h) and os.getenv("PT_MUTATE") ~= "healthretryonly" then
+                        pcall(function() c.h:SetHealth(want.h) end)
+                        pcall(function() c.h:UpdateDamageVisuals() end)
+                        changed = changed + 1
+                    end
+                    retryHealth(name, want.arch, want.h)
+                else
+                    healthTargets[name] = nil
+                end
+                if want.f and c and valid(c.f) and f and math.abs(f - want.f) > 0.05 then c.f["Set Fuel"](c.f, want.f); changed = changed + 1 end
+                if want.b and c and valid(c.b) and b and math.abs(b - want.b) > 0.05 then c.b["Set Battery"](c.b, want.b); changed = changed + 1 end
             else healthTargets[name] = nil end
             -- Sync ALL car part status effects (cracked windshield SE_Cracked, busted/smoking engine,
             -- broken/shorted lights, flat/blown/loose tires, disabled attachments, leaky fuel/battery, etc.).
@@ -1539,7 +1639,8 @@ local function applyState(data)
     M.ctlApplyUntil = M.ctlApplyUntil or {}
     local ign, gear, lights, hb, doors = tonumber(head[2]), tonumber(head[3]), head[4] == "1", head[5] == "1", tonumber(head[6])
     local topLight = head[7] ~= nil and (head[7] == "1") or nil
-    local wipers = head[8] ~= nil and (head[8] == "1") or nil
+    local wipers
+    if head[8] ~= nil then wipers = head[8] == "1" end
     if car then
         if cm.CarIgnitionState ~= ign and now() > (M.ignAnimUntil or 0) and now() > (M.ctlHold.ign or 0) then
             M.ctlApplyUntil.ign = now() + 0.8
@@ -2154,7 +2255,7 @@ local function guestTick()
         ov.post("Controls reset", "info", "unstick")
     end
     local car = theCar(false)
-    if not car then return end
+    if not car then limitGuestCameraLag(nil); return end
     hookAll()
     local c0 = #localCopies()
     if c0 > 0 then dedupe(car) end
@@ -2188,7 +2289,27 @@ local function guestTick()
     end
     local pc = localPC()
     local me = pc and pc.Pawn
+    local guestCameraArm
     if valid(me) then
+        -- Q00 ends on foot. The guest's local garage load can put its pawn
+        -- in the wagon before the replicated spawn reaches the crash site.
+        local story = package.loaded.cutscene
+        if story and story.wakingOnFoot and story.wakingOnFoot() then
+            M.prevGuestSeat, M.pendingReenter = nil,nil
+            if same(me:GetAttachParentActor(),car) then
+                -- Use the teleport exit (DipToBlack=false, Teleport=true) so
+                -- the game also restores the on-foot input stack and ALS state.
+                me["Exit Car"](me,false,true)
+                if same(me:GetAttachParentActor(),car) then me:K2_DetachFromActor(1,1,1) end
+                if valid(cm) and cm.PlayerCarState == 1 then cm["Set PlayerCarState"](cm,0) end
+                me:SetActorEnableCollision(true)
+                me.CharacterMovement:SetMovementMode(3,0)
+                pc:SetViewTargetWithBlend(me,0,0,0,false)
+                M.unlockCamera(pc,me)
+                log("PT|car discarded Q00 garage seat")
+            end
+            return
+        end
         -- If guest was seated before a map transition (including returning from a run to Garage!) and spawned on foot, re-enter natively
         if M.prevGuestSeat and not M.pendingReenter and not guestExitingNative and not same(me:GetAttachParentActor(), car) then
             local w = world()
@@ -2314,6 +2435,10 @@ local function guestTick()
             net.toHost("g.car.nativeSeat", riding.seat)
         end
         M.recoverPassengerLook(pc, me, car, cm)
+        if (curSeat == "P" or curSeat == "D") and not enteringSmooth and now() > (M.enterTimelineUntil or 0)
+            and same(pc:GetViewTarget(), car) and valid(car.FirstPersonCamera) and car.FirstPersonCamera:IsActive() then
+            guestCameraArm = car.SpringArm_CameraCalc
+        end
         -- Finish native exit once ExitCarTimeline completes (detached AND Walking mode 1), or safety timeout after 4s
         if guestExitingNative then
             if not attached then
@@ -2338,6 +2463,7 @@ local function guestTick()
             end
         end
     end
+    limitGuestCameraLag(guestCameraArm, guestCameraArm and riding and riding.seat == "D" and car or nil)
     if helloFor ~= car:GetFullName() then
         helloFor = car:GetFullName()
         net.toHost("g.car.hello")
@@ -2347,6 +2473,7 @@ end
 LoopInGameThreadWithDelay(250, function()
     local mode = common.netMode()
     local ok, err
+    if mode ~= "client" and guestCameraLag then limitGuestCameraLag(nil) end
     if mode == "client" then ok, err = pcall(guestTick)
     elseif mode == "listen" then ok, err = pcall(hostTick)
     else

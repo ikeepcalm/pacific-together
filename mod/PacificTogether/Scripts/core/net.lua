@@ -53,9 +53,9 @@ function M.peerHasBinMotion(pc, feature)
     return true
 end
 local function protected(kind)
-    return kind == "g.heap.intent" or kind:find("^g%.parts%.") or kind == "g.rescue.do" or kind == "g.story.task"
+    return kind == "g.heap.intent" or kind:find("^g%.parts%.") or kind == "g.rescue.do" or kind == "g.story.task" or kind == "g.story.skip"
         or kind:find("^g%.act%.") or kind:find("^g%.st%.") or kind == "g.loot.b" or kind == "g.swap.set"
-        or kind == "g.garage.btn" or kind == "g.garage.charge" or kind == "g.car.ctl" or kind == "g.car.drive"
+        or kind == "g.garage.btn" or kind == "g.garage.charge" or kind == "g.garage.map" or kind == "g.car.ctl" or kind == "g.car.drive"
         or kind == "g.vis.keypad" or kind == "g.anomhit" or kind == "g.car.nativeSeat" or kind == "g.car.door" or kind == "g.doc.hp"
         or kind == "g.quirks.cure" or kind == "g.quirks.know"
 end

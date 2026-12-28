@@ -98,6 +98,9 @@ end)
 
 LoopInGameThreadWithDelay(500, function()
     if not M.enabled or not safety.guest() or not safety.active() then return end
+    -- The empty loading map has no floor or playable spawn.
+    local w=UEHelpers.GetWorld()
+    if not valid(w) or w:GetFName():ToString()=="Transition_EmptyToGarage" then return end
     local ok, err = pcall(guestTick)
     if not ok then log("PT|error desync %s", tostring(err)) end
 end)

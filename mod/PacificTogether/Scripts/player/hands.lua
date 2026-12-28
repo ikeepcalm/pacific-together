@@ -32,7 +32,8 @@ local function ownChar()
     local p = valid(pc) and pc.Pawn
     if valid(p) and p:GetClass():GetFName():ToString() == CHAR then return p end
     local cm = FindFirstOf("BP_MainCharacterManager_C")
-    return valid(cm) and valid(cm.CharacterActor) and cm.CharacterActor or nil
+    local actor = valid(cm) and cm.CharacterActor
+    return valid(actor) and actor:GetClass():GetFName():ToString() == CHAR and actor or nil
 end
 
 local SMC = StaticFindObject("/Script/Engine.StaticMeshComponent")

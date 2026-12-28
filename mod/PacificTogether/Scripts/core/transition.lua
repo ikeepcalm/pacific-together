@@ -487,6 +487,18 @@ LoopInGameThreadWithDelay(100, function()
     -- the host's close takes the guest world's NetDriver away (probe 2026-10-25: driver invalid 60 ms after the close, GameState
     -- and the world stay); the same world without its driver is a dropped connection, a new world is a load
     local client = valid(w) and valid(w.NetDriver) and valid(w.NetDriver.ServerConnection)
+    -- The intermediate level schedules OpenLevel(RB_Garage) four seconds
+    -- after BeginPlay. On a client this opens a standalone garage just before
+    -- the host's network travel, then UE cannot reload the same package.
+    -- This level script's only latent action is that delay. Leave the host
+    -- and the loading widget alone, including during network disconnect.
+    if PTNative_Mute and valid(w) and (client or (s and s.wanted())) and w:GetFName():ToString() == "Transition_EmptyToGarage" then
+        for _,level in ipairs(FindAllOf("Transition_EmptyToGarage_C") or {}) do
+            if valid(level) and level:GetFullName():find("/Game/Maps/Transition_EmptyToGarage.",1,true) then
+                PTNative_Mute(level:GetAddress(), "ExecuteUbergraph_Transition_EmptyToGarage")
+            end
+        end
+    end
     if client then clientWorld, hostMap = w:GetFullName(), mapName() end
     if client and not phase then pcall(checkFastGateCrossing, "client") end
     if clientWorld and not client and valid(w) and w:GetFullName() == clientWorld and s and s.wanted() and mapName() ~= MENU then
