@@ -205,10 +205,24 @@ end
 
 -- radios (gs garage stereo, cr car radio, vol volume) -------------------------------------------------------------------
 
+local function introCar() return first("BP_PlayerCar_Intro_C") end
 local function radioState()
     local mm, cm = musicManager(), first("BP_CarManager_C")
     if not mm or not cm then return end
-    return { gs = mm.GarageStereoOn and 1 or 0, cr = cm.CarState_RadioOnOff and 1 or 0, vol = math.floor(mm.MusicVolume * 100 + 0.5) }, mm, cm
+    local okI, isInt = pcall(function() return mm:IsPlayingInterstitial() == true end)
+    local intro = introCar()
+    local icr = nil
+    if valid(intro) then
+        local okR, rs = pcall(function() return intro.radioState == true end)
+        if okR then icr = rs and 1 or 0 end
+    end
+    return {
+        gs = mm.GarageStereoOn and 1 or 0,
+        cr = cm.CarState_RadioOnOff and 1 or 0,
+        icr = icr,
+        vol = math.floor(mm.MusicVolume * 100 + 0.5),
+        int = (okI and isInt) and 1 or 0,
+    }, mm, cm
 end
 local function applyRadio(k, v, mm, cm)
     if k == "gs" then
@@ -218,12 +232,24 @@ local function applyRadio(k, v, mm, cm)
             pcall(function() if v == 1 then st:TurnStereoVisualsOn(true) else st:TurnStereoVisualsOff(true) end end)
             pcall(function() st:UpdateIcon() end)
         end
-    elseif k == "cr" then cm:SetCarRadioOnOffState(v == 1, true)
-    elseif k == "vol" then mm:SetRadioVolume(v / 100) end
+    elseif k == "cr" then
+        cm:SetCarRadioOnOffState(v == 1, true)
+    elseif k == "icr" then
+        local intro = introCar()
+        if valid(intro) then
+            pcall(function()
+                intro.radioState = (v == 1)
+                intro:ElectronicUpdate_Radio()
+            end)
+        end
+        pcall(function() cm:SetCarRadioOnOffState(v == 1, true) end)
+    elseif k == "vol" then
+        mm:SetRadioVolume(v / 100)
+    end
 end
 local function applyPairs(t, mm, cm)
     local s = radioState()
-    for _, k in ipairs({ "gs", "cr", "vol" }) do
+    for _, k in ipairs({ "gs", "cr", "icr", "vol" }) do
         local v = tonumber(t[k])
         if v and s[k] ~= v then
             local ok, err = pcall(applyRadio, k, v, mm, cm)
@@ -237,6 +263,7 @@ local last = {}        -- gs/cr/vol as last sent or received
 local lastTrk          -- host: the track last sent
 local hostKey          -- guest: the host's latest track
 local hostFreq, lastFreq = 98.7, nil
+local hostInterstitial, prevInterstitial = false, false
 local missed = {}      -- guest: keys already reported missing
 local guestMapGraceUntil = 0 -- guest: suppress stale map-init diff intents right after map travel!
 
@@ -258,27 +285,52 @@ RegisterLoadMapPreHook(function() freqWidgets, freqScanAt = {}, 0 end)
 local function trackWidget(w)
     if valid(w) then freqWidgets[w:GetAddress()] = w end
 end
+local function isRadioInterstitialNow()
+    if hostInterstitial then return true end
+    local ok, amb = pcall(function()
+        local d = first("BP_DialogueManager_C")
+        local seq = valid(d) and d.CurrentlyPlayingSequence
+        if valid(seq) then
+            local fn = seq:GetFullName()
+            if fn:find("/VO/Ambient/", 1, true) then return true end
+        end
+        return false
+    end)
+    return ok and amb == true
+end
+
 local function applyFreqWidgets(snap)
-    if not hostFreq then return end
-    if not next(freqWidgets) and now() - freqScanAt > 2.0 then
-        freqScanAt = now()
+    local tNow = now()
+    if tNow - freqScanAt > 1.0 then
+        freqScanAt = tNow
         for _, w in ipairs(FindAllOf("UMG_HighlightRadioWidget_C") or {}) do trackWidget(w) end
     end
+    local showQ = isGuest() and isRadioInterstitialNow()
     for addr, w in pairs(freqWidgets) do
         if not valid(w) then
             freqWidgets[addr] = nil
         else
             pcall(function()
-                local tc = tonumber(w.targetChannel)
-                if not tc or math.abs(tc - hostFreq) > 0.05 then
-                    w.targetChannel = hostFreq
+                if hostFreq then
+                    local tc = tonumber(w.targetChannel)
+                    if not tc or math.abs(tc - hostFreq) > 0.05 then
+                        w.targetChannel = hostFreq
+                    end
+                    if snap then
+                        w.currentChannel = hostFreq
+                    end
                 end
-                if snap then
-                    w.currentChannel = hostFreq
+                if isGuest() and valid(w.CurrentTrackText) then
+                    if showQ then
+                        w.CurrentTrackText:SetText(FText("???"))
+                    elseif prevInterstitial and not showQ then
+                        pcall(function() w:OnChannelExternallyChanged() end)
+                    end
                 end
             end)
         end
     end
+    prevInterstitial = showQ
 end
 local function reportMiss(key)
     if now() - (missed[key] or -math.huge) < 50 then return end -- the host forgets a miss after 60 s
@@ -298,14 +350,22 @@ local function mediaMs(mm)
     return ok and ms and ms >= 0 and ms or nil
 end
 local function syncPosition(mm, want)
-    if MUT == "noseek" or not PTNative_MediaSeek or hostPosKey ~= want or now() - hostPosAt > 12 or now() - seekAt < 3 then return end
+    if MUT == "noseek" or not PTNative_MediaSeek or hostPosKey ~= want or now() - hostPosAt > 12 or now() - seekAt < 2.5 then return end
     local mp = mm.ExternalMediaPlayer
     if not valid(mp) or not mp:IsPlaying() then return end
-    local mine, expect = PTNative_MediaTime(mp:GetAddress()), hostPos + (now() - hostPosAt) * 1000
-    if mine >= 0 and math.abs(mine - expect) > 800 then
+    local rttMs = 0
+    pcall(function()
+        local ov = package.loaded.overlay
+        if ov and ov.rtt then rttMs = tonumber(ov.rtt()) or 0 end
+    end)
+    local mine = PTNative_MediaTime(mp:GetAddress())
+    local expect = math.max(0, hostPos + (now() - hostPosAt) * 1000 + rttMs * 0.5)
+    -- Adaptive high-ping threshold: tight (650 ms) on LAN, jitter-tolerant under 200-500 ms RTT so playback never stutters
+    local thresh = math.max(650, math.min(1800, 500 + rttMs * 1.25))
+    if mine >= 0 and math.abs(mine - expect) > thresh then
         seekAt = now()
         PTNative_MediaSeek(mp:GetAddress(), math.floor(expect))
-        log("PT|radio seek %s %d -> %d ms", want, mine, math.floor(expect))
+        log("PT|radio seek %s %d -> %d ms (rtt=%d)", want, mine, math.floor(expect), math.floor(rttMs))
     end
 end
 local followAt, actAt, holdUntil, openAt, openKey, restartNext = 0, 0, 0, 0, nil, false
@@ -385,8 +445,14 @@ local function guestFollow(mm)
     -- shortcut: the guest's library entry for the carrier file points at the host's file until the game makes it again
     if not sameUrl(cur.ExternalUrl:ToString(), url) then cur.ExternalUrl = url end
     local title=hostTitle or want:sub(3)
-    if cur.Title:ToString()~=title then cur.Title=FText(title) end
-    if cur.Artist:ToString()~=(hostArtist or "") then cur.Artist=FText(hostArtist or "") end
+    local metaChanged = false
+    if cur.Title:ToString()~=title then cur.Title=FText(title); metaChanged = true end
+    if cur.Artist:ToString()~=(hostArtist or "") then cur.Artist=FText(hostArtist or ""); metaChanged = true end
+    if metaChanged then
+        for _, w in pairs(freqWidgets) do
+            if valid(w) then pcall(function() w:OnChannelExternallyChanged() end) end
+        end
+    end
     local mp = mm.ExternalMediaPlayer
     if restartNext or not sameUrl(mp:GetUrl():ToString(), url) then
         mp:OpenUrl(url)
@@ -518,14 +584,19 @@ net.on("g.radio.i", function(pc, data)
         if d and (d == 1 or d == -1) then
             local rc
             if which == "gs" then local st = first("BP_Garage_Stereo_01_C"); rc = st and st.BP_RadioComponent
-            else
+            elseif which ~= "intro" then
                 -- the radio part on the car (a loose copy without a parent exists too and does nothing)
                 for _, c in ipairs(FindAllOf("BP_CarPart_Internal_Radio_C") or {}) do
                     if valid(c) and valid(c:GetAttachParentActor()) then rc = c.BP_RadioComponent; break end
                 end
             end
             if not valid(rc) then rc = first("BP_RadioComponent_C") end
-            if valid(rc) then pcall(function() rc:ChangeChannel(d) end) else pcall(function() mm:SkipTrack(d) end) end
+            if valid(rc) then
+                pcall(function() rc:ChangeChannel(d) end)
+            else
+                hostFreq = stepFreq(hostFreq, d)
+                pcall(function() mm:SkipTrack(d) end)
+            end
             log("PT|radio skip %d@%s applied", d, which)
         end
     end
@@ -550,11 +621,15 @@ net.on("g.radio.s", function(_, data)
     applyPairs(t, mm, cm)
     local s2 = radioState()
     if s2 then
-        for _, k in ipairs({ "gs", "cr", "vol" }) do
+        for _, k in ipairs({ "gs", "cr", "icr", "vol" }) do
             if t[k] or last[k] == nil then last[k] = s2[k] end
         end
     end
     if guestMapGraceUntil > now() + 0.4 then guestMapGraceUntil = now() + 0.4 end
+    if t.int ~= nil then
+        hostInterstitial = (t.int == "1")
+        applyFreqWidgets(false)
+    end
     if t.freq then
         local f = tonumber(t.freq)
         if f and f >= 88.0 and f <= 108.0 then
@@ -595,12 +670,14 @@ net.on("g.radio.s", function(_, data)
     end
 end)
 
-local hooked, freqHooked = false, false
+local hooked, freqHooked, introSkipHooked = false, false, false
+local skipFromCompAt = 0
 local function hookSkip()
     if not hooked then
         local ok, err = pcall(RegisterHook, "/Game/Gameplay/Inventory/GenericItemProperties/Components/BP_RadioComponent.BP_RadioComponent_C:ChangeChannel", function(self, dir)
             local okc, e = pcall(function()
                 local d = dir:get()
+                skipFromCompAt = now()
                 if isHost() then
                     hostFreq = stepFreq(hostFreq, d)
                     applyFreqWidgets(false)
@@ -617,16 +694,39 @@ local function hookSkip()
         end)
         if ok then hooked = true else log("PT|error radio hook ChangeChannel %s", tostring(err)) end
     end
+    -- Prologue car (BP_PlayerCar_Intro_C) has no BP_CarPart_Internal_Radio_C; catch direct BaseMusicManager:SkipTrack!
+    if not introSkipHooked and StaticFindObject("/Script/PenDriverPro.BaseMusicManager:SkipTrack"):IsValid() then
+        introSkipHooked = pcall(RegisterHook, "/Script/PenDriverPro.BaseMusicManager:SkipTrack", function(_, dirP)
+            pcall(function()
+                if now() - skipFromCompAt < 0.25 or playing then return end
+                if not valid(introCar()) then return end
+                local d = (dirP and tonumber(dirP:get()) or 1) < 0 and -1 or 1
+                if isHost() then
+                    hostFreq = stepFreq(hostFreq, d)
+                    applyFreqWidgets(false)
+                elseif isGuest() then
+                    net.toHost("g.radio.i", pack({ skip = d .. "@intro" }))
+                    holdUntil = now() + 2
+                    log("PT|radio prologue skip %d sent", d)
+                end
+            end)
+        end)
+    end
     if not freqHooked then
         local WIDGET = "/Game/UI/Inventory/ItemWidgets/HighlightWidget/UMG_HighlightRadioWidget.UMG_HighlightRadioWidget_C:"
         local ok1 = pcall(RegisterHook, WIDGET .. "Construct", function(self)
             local w = self:get()
             trackWidget(w)
             common.defer(0, function()
-                if not (hostFreq and valid(w)) then return end
+                if not valid(w) then return end
                 pcall(function()
-                    w.targetChannel = hostFreq
-                    w.currentChannel = hostFreq
+                    if hostFreq then
+                        w.targetChannel = hostFreq
+                        w.currentChannel = hostFreq
+                    end
+                    if isGuest() and isRadioInterstitialNow() and valid(w.CurrentTrackText) then
+                        w.CurrentTrackText:SetText(FText("???"))
+                    end
                 end)
             end)
         end)
@@ -635,9 +735,47 @@ local function hookSkip()
             trackWidget(w)
             -- Both host and guest lock widget.targetChannel to authoritative hostFreq (host updates hostFreq in BP_RadioComponent:ChangeChannel)
             common.defer(50, function()
-                if not (hostFreq and valid(w)) then return end
-                pcall(function() w.targetChannel = hostFreq end)
+                if not valid(w) then return end
+                pcall(function()
+                    if hostFreq then w.targetChannel = hostFreq end
+                    if isGuest() and isRadioInterstitialNow() and valid(w.CurrentTrackText) then
+                        w.CurrentTrackText:SetText(FText("???"))
+                    end
+                end)
             end)
+        end)
+        pcall(RegisterHook, WIDGET .. "OnChannelFinishedChange", function(self)
+            local w = self:get()
+            trackWidget(w)
+            common.defer(0, function()
+                if isGuest() and isRadioInterstitialNow() and valid(w) and valid(w.CurrentTrackText) then
+                    pcall(function() w.CurrentTrackText:SetText(FText("???")) end)
+                end
+            end)
+        end)
+        pcall(RegisterHook, WIDGET .. "OnChannelExternallyChanged", function(self)
+            local w = self:get()
+            trackWidget(w)
+            common.defer(0, function()
+                if isGuest() and isRadioInterstitialNow() and valid(w) and valid(w.CurrentTrackText) then
+                    pcall(function() w.CurrentTrackText:SetText(FText("???")) end)
+                end
+            end)
+        end)
+        -- UMG_HighlightRadioWidget:Tick jumps to offset 15 every frame and overwrites CurrentTrackText from
+        -- BP_MusicManager:IsPlayingInterstitial(). Override both IsPlayingInterstitial (C++ return) and Tick post-hook
+        -- so "???" never flickers back to the song title for even a single frame!
+        pcall(RegisterHook, "/Script/PenDriverPro.BaseMusicManager:IsPlayingInterstitial",
+            function() end,
+            function(_, ret)
+                if isGuest() and isRadioInterstitialNow() then return true end
+            end)
+        pcall(RegisterHook, WIDGET .. "Tick", function(self)
+            if not (isGuest() and isRadioInterstitialNow()) then return end
+            local w = self:get()
+            if valid(w) and valid(w.CurrentTrackText) then
+                pcall(function() w.CurrentTrackText:SetText(FText("???")) end)
+            end
         end)
         if ok1 and ok2 then freqHooked = true end
     end
@@ -658,6 +796,7 @@ RegisterLoadMapPreHook(function()
     quiet(musicManager(), false)
     holdSongFinished(nil, false)
     last, lastTrk, hostKey, playing = {}, nil, nil, nil
+    hostInterstitial, prevInterstitial = false, false
     carrier, carrierText, savedVol = nil, nil, nil
     actAt, followAt, holdUntil, openKey, restartNext = 0, 0, 0, nil, false
 end)
@@ -677,6 +816,7 @@ local function guestExterior()
     for _, c in ipairs(FindAllOf("BP_CarPart_Internal_Radio_C") or {}) do
         if valid(c) and valid(c:GetAttachParentActor()) then car = c:GetAttachParentActor(); break end
     end
+    if not car then car = introCar() end
     if not car then return end
     local v = 0
     local seat = pawn:GetAttachParentActor()
@@ -711,8 +851,11 @@ local function tick()
         pcall(applyFreqWidgets, false)
         local d = {}
         local inGrace = now() < guestMapGraceUntil
-        for k, v in pairs(s) do
-            if last[k] == nil or inGrace then last[k] = v elseif last[k] ~= v then d[k] = v; last[k] = v end
+        for _, k in ipairs({ "gs", "cr", "icr", "vol" }) do
+            local v = s[k]
+            if v ~= nil then
+                if last[k] == nil or inGrace then last[k] = v elseif last[k] ~= v then d[k] = v; last[k] = v end
+            end
         end
         if next(d) and not playing and not inGrace then
             net.toHost("g.radio.i", pack(d))
@@ -768,8 +911,9 @@ local function tick()
     local changed = false
     for kk, v in pairs(s) do if last[kk] ~= v then changed = true end end
     local freqChanged = hostFreq and (string.format("%.1f", hostFreq) ~= lastFreq)
+    local hbPeriod = (k and isCustom(k)) and 3 or 5
     if changed or freqChanged or (k and k ~= lastTrk and not lacking(k)) then sendState(s, mm); hbAt = now()
-    elseif now() - hbAt > 5 then sendState(s, mm, false, true); hbAt = now() end
+    elseif now() - hbAt > hbPeriod then sendState(s, mm, false, true); hbAt = now() end
 end
 
 LoopInGameThreadWithDelay(200, function()

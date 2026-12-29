@@ -74,7 +74,16 @@ end
 local function hookDialogue()
     if dlgHooked or not dialogue() then return end
     local any = false
-    for _, fn in ipairs({ "PlaySequence", "PlaySequenceSet", "QueueDialogueSequenceToPlay", "QueueSequenceSet" }) do
+    -- Hook C++ BaseDialogueManager entry points FIRST (nulling the parameter in C++ pre-hooks stops EVERY local VO,
+    -- including UMG_RouteDisplay_Main Oppy guide lines and random radio interstitials!).
+    for _, fn in ipairs({ "PlaySequence", "DispatchEvent" }) do
+        if pcall(RegisterHook, "/Script/PenDriverPro.BaseDialogueManager:" .. fn, function(self, a)
+            if not applying and M.enabled and safety.active() and safety.guest() then
+                pcall(function() a:set(nil) end)
+            end
+        end) then any = true end
+    end
+    for _, fn in ipairs({ "PlaySequenceSet", "QueueDialogueSequenceToPlay", "QueueSequenceSet" }) do
         local isSet = (fn == "PlaySequenceSet")
         if pcall(RegisterHook, "/Game/Systems/Managers/BP_DialogueManager.BP_DialogueManager_C:" .. fn, function(self, a)
             if not applying and M.enabled and safety.active() and safety.guest() then
@@ -105,6 +114,19 @@ end
 
 local lastQuest, lastSent = nil, 0
 
+local function objVisible(q, obj)
+    local vis = true
+    pcall(function()
+        local outSt, outHas = {}, {}
+        q:GetObjectiveVisuals(obj, outSt, outHas)
+        if outHas.HasVisuals and outSt.Status then
+            local v = outSt.Status.Visible_1_4C5460AB4BA2600B4F529AA9763F91E7
+            if type(v) == "boolean" then vis = v end
+        end
+    end)
+    return vis
+end
+
 local function questState()
     local q = quests()
     if not q then return nil end
@@ -116,7 +138,8 @@ local function questState()
         if live(s.Objective) and live(ms) and live(ms.Data) then
             local ts, mask = ms.TaskStates, {}
             for j = 1, ts:GetArrayNum() do mask[j] = ts[j].bCompleted and "1" or "0" end
-            L[#L + 1] = string.format("o\t%s\t%s\t%s", path(s.Objective), path(ms.Data), table.concat(mask))
+            local vis = objVisible(q, s.Objective) and "1" or "0"
+            L[#L + 1] = string.format("o\t%s\t%s\t%s\t%s", path(s.Objective), path(ms.Data), table.concat(mask), vis)
         end
     end
     table.sort(L)
@@ -315,27 +338,52 @@ end
 
 -- ---------------------------------------------------------------- guest
 
+local hudRefreshedFor = {}
+local function refreshQuestHud(q, obj, wantVis)
+    if not (live(q) and live(obj)) then return end
+    pcall(function() q:UpdateObjectiveVisualList(obj) end)
+    if wantVis ~= nil then
+        pcall(function()
+            local curVis = objVisible(q, obj)
+            if curVis ~= wantVis then q:ToggleObjectiveVisible(obj, {}) end
+        end)
+    end
+    for _, w in ipairs(FindAllOf("UMG_Missions_Main_C") or {}) do
+        if live(w) and w:IsInViewport() then
+            pcall(function()
+                if live(w.UMG_Mission_List_Right) then
+                    w.UMG_Mission_List_Right:UpdateExpansionStateByRelevancy(obj, true)
+                end
+            end)
+            pcall(function() w:ExpandInitialState() end)
+        end
+    end
+end
+
 local function applyQuest(data)
     local q = quests()
     if not q then return end
     local want = {}
     hostMask = {}
     for line in data:gmatch("[^\n]+") do
-        local _, obj, mis, mask = line:match("^(o)\t([^\t]+)\t([^\t]+)\t([01]*)$")
+        local _, obj, mis, mask, visStr = line:match("^(o)\t([^\t]+)\t([^\t]+)\t([01]*)\t?([01]?)$")
         if obj then
+            local wantVis = (visStr ~= "0")
             want[obj] = true
-            hostMask[obj] = { mission = mis, tasks = mask }
+            hostMask[obj] = { mission = mis, tasks = mask, vis = wantVis }
             local st = activeOn(q, obj)
             local o, m = load(obj), load(mis)
             if o and m then
                 -- "applying" covers only our own two starts: what the guest's story script does in answer (it starts the next
                 -- objective by itself) stays nulled, the host's rows start it
+                local changed = false
                 local ok, err = pcall(function()
                     if not st then
                         applying = true
                         q:StartObjective(o, true, false)
                         applying = false
                         st = activeOn(q, obj)
+                        changed = true
                         log("PT|story guest start objective %s mission %s", obj, mis)
                         ov.post("New objective", "good", "story")
                     end
@@ -344,6 +392,7 @@ local function applyQuest(data)
                         applying = true
                         st:StartNextMission(m)
                         applying = false
+                        changed = true
                         log("PT|story guest mission -> %s", mis)
                         ov.post("Mission updated", "good", "story")
                     end
@@ -353,6 +402,13 @@ local function applyQuest(data)
                         for i = 1, math.min(#mask, ts:GetArrayNum()) do
                             if mask:sub(i, i) == "1" and not ts[i].bCompleted then pcall(ms.ForceCompleteTask, ms, ms.Tasks[i]) end
                         end
+                    end
+                    local hudKey = obj .. "|" .. mis .. "|" .. (wantVis and "1" or "0")
+                    local hudW = FindFirstOf("UMG_Missions_Main_C")
+                    local hasHud = live(hudW) and hudW:IsInViewport()
+                    if changed or (hasHud and hudRefreshedFor[obj] ~= hudKey) then
+                        refreshQuestHud(q, o, wantVis)
+                        if hasHud then hudRefreshedFor[obj] = hudKey end
                     end
                 end)
                 applying = false
@@ -368,8 +424,10 @@ local function applyQuest(data)
         if live(s.Objective) and not want[path(s.Objective)] then drop[#drop + 1] = s.Objective end
     end
     for _, o in ipairs(drop) do
-        pcall(q.StopObjective, q, o, hostDone.o[(path(o):gsub("%.[^./]+$", ""))] == true)
-        log("PT|story guest stop objective %s", path(o))
+        local op = path(o)
+        hudRefreshedFor[op] = nil
+        pcall(q.StopObjective, q, o, hostDone.o[(op:gsub("%.[^./]+$", ""))] == true)
+        log("PT|story guest stop objective %s", op)
     end
 end
 
@@ -518,7 +576,7 @@ RegisterLoadMapPreHook(function()
     hostMask, hostDone, nextTaskReport = {}, { o = {}, m = {} }, {}
     pendingDone, queued, doneBatch = {}, {}, nil
     lastSay, lastSayAt, lastSeq, pendingScenes = nil, {}, {}, {}
-    guestPlayingPath, lastGuestPlayAt, muteStopUntil = nil, -99, 0
+    guestPlayingPath, lastGuestPlayAt, muteStopUntil, hudRefreshedFor = nil, -99, 0, {}
 end)
 
 local function syncPeers()
@@ -656,8 +714,26 @@ LoopInGameThreadWithDelay(500, function()
     try("props", propsTick)
 end)
 LoopInGameThreadWithDelay(200, function()
-    if not M.enabled or not safety.active() or safety.guest() then return end
+    if not M.enabled or not safety.active() then return end
     try("dlghook", hookDialogue)
+    if safety.guest() then
+        -- Watchdog: silence any rogue local guide/tutorial VO that slipped past BP hooks (e.g. Oppy Route Planner guide!)
+        pcall(function()
+            local d = dialogue()
+            local cur = d and d.CurrentlyPlayingSequence
+            if live(cur) then
+                local cp = path(cur)
+                if cp ~= guestPlayingPath then
+                    applying = true
+                    muteStopUntil = os.clock() + 0.3
+                    pcall(d.StopCurrentSequence, d)
+                    pcall(d.ClearDialogueSequenceQueue, d)
+                    applying = false
+                end
+            end
+        end)
+        return
+    end
     try("say", dialogueTick)
 end)
 

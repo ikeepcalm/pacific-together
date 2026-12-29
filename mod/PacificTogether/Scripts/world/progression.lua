@@ -26,7 +26,7 @@ local function keepStoryTag(tag)
     if tag:find("%.Completed$") or tag:find("Installed$") or tag:find("Unlocked$") or tag:find("Enabled$")
         or tag:find("Activated$") or tag:find("Opened$") or tag:find("%.BoughtScanner$")
         or tag:find("%.HardDriveSent$") or tag:find("%.QueuedItem$") or tag:find("%.GetReusableChecklist$")
-        or tag:find("%.CuredQuirk$") or tag:find("%.UsedInventingStation$") then
+        or tag:find("%.CuredQuirk$") or tag:find("%.UsedInventingStation$") or tag:find("%.OpenedRoutePlanner$") then
         return true
     end
     return false
@@ -246,6 +246,34 @@ end
 net.on("g.prog.hi", function(pc)
     log("PT|prog host answers %s", pc:GetFullName():sub(1, 40))
     broadcast(true, pc)
+end)
+
+-- Bidirectional LogBook: Guest scans (C), lore pickups & audio tapes are forwarded to Host's authoritative LogBook
+net.on("g.prog.lbadd", function(pc, data)
+    if common.netMode() ~= "listen" or type(data) ~= "string" or #data < 6 or #data > 300 then return end
+    if data:find("..", 1, true) or data:find("/Engine/", 1, true) or not data:match("^/[%w_-]+/[%w_/%.-]+$") then return end
+    local m = pm()
+    local lb = m and m.LogBook
+    if not valid(lb) then return end
+    local exists = false
+    for i = 1, #lb.Entries do
+        local o = lb.Entries[i].DataObject
+        if valid(o) and path(o) == data then exists = true; break end
+    end
+    if exists then return end
+    local obj = loadAsset(data)
+    if not valid(obj) then
+        log("PT|prog host lbadd asset not found: %s", data)
+        return
+    end
+    local ok, err = pcall(function() lb:AddEntry(obj) end)
+    if ok then
+        lastCount.lb = nil
+        log("PT|prog host added guest logbook entry %s (from %s)", data:match("[^.]+$") or data, ov.nameOf(pc))
+        common.defer(80, function() pcall(broadcastSec, "lb", false) end)
+    else
+        log("PT|error prog host lbadd %s %s", data, tostring(err))
+    end
 end)
 
 -- D6: the host's penalty hits the guest's backpack too. The mode is resolved here (-1 = the setting), the guest rolls its own items.
@@ -659,6 +687,7 @@ local function applyRtm(data)
 end
 
 local lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
+local lbKnown, lbSentUp, applyingLb = {}, {}, false
 local hadGuestSession = false
 local function resetGuestSaveState()
     local wiped = {}
@@ -788,10 +817,11 @@ local function resetGuestSaveState()
 end
 RegisterLoadMapPreHook(function()
     if safety.guest() then hadGuestSession = true end
-    lbBatch = nil
+    lbBatch, applyingLb = nil, false
 end)
 RegisterLoadMapPostHook(function()
     lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
+    lbKnown, lbSentUp, applyingLb = {}, {}, false
     -- Full clean-slate reset when Guest returns to Main Menu so two saves NEVER bleed into each other!
     local w = UEHelpers.GetWorld()
     if hadGuestSession and valid(w) and w:GetFName():ToString() == "RB_MainMenu" then
@@ -832,10 +862,19 @@ local function applyLb(data)
         if valid(o) then have[path(o)] = true; haveCount = haveCount + 1 end
     end
     local hasExtra = false
+    local nowT = os.clock()
     if prune then
         local want = {}
-        for _, p in ipairs(entries) do want[p] = true end
-        for p in pairs(have) do if not want[p] then hasExtra = true; break end end
+        for _, p in ipairs(entries) do
+            want[p] = true
+            if lbSentUp[p] then lbSentUp[p] = nil end
+        end
+        for p in pairs(have) do
+            if not want[p] and not (lbSentUp[p] and nowT - lbSentUp[p] < 15.0) then
+                hasExtra = true
+                break
+            end
+        end
     end
     local muted = {}
     if (hasExtra or not lbReady) and os.getenv("PT_MUTATE") ~= "noprogressquiet" and PTNative_Mute then
@@ -844,18 +883,19 @@ local function applyLb(data)
             if valid(w) and PTNative_Mute(w:GetAddress(), "OnLogbookEntryAdded") then muted[#muted + 1] = w end
         end
     end
+    applyingLb = true
     local ok, err = pcall(function()
         if hasExtra then
             pcall(function() lb:Reset() end)
             pcall(function() lb:Clear() end)
             pcall(function() lb.Entries:Empty() end)
-            have = {}
+            have, lbKnown = {}, {}
             local added = 0
             for _, p in ipairs(entries) do
                 local o = StaticFindObject(p)
                 if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
                 if valid(o) then
-                    if pcall(function() lb:AddEntry(o) end) then have[p] = true; added = added + 1 end
+                    if pcall(function() lb:AddEntry(o) end) then have[p] = true; lbKnown[p] = true; added = added + 1 end
                 end
             end
             log("PT|prog guest reset stale logbook (%d -> %d)", haveCount, added)
@@ -865,6 +905,7 @@ local function applyLb(data)
         for _, p in ipairs(entries) do
             if p:sub(1, 1) ~= "@" then
                 if not lbSeen[p] then lbSeen[p], lbCount = true, lbCount + 1 end
+                lbKnown[p] = true
                 if not have[p] then
                     local o = StaticFindObject(p)
                     if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
@@ -876,9 +917,13 @@ local function applyLb(data)
             end
         end
     end)
+    applyingLb = false
     for _, w in ipairs(muted) do PTNative_Unmute(w:GetAddress()) end
     if not ok then error(err) end
-    if prune or (lbExpected and lbCount >= lbExpected) then lbReady = true end
+    if prune or (lbExpected and lbCount >= lbExpected) then
+        lbReady = true
+        for p in pairs(have) do lbKnown[p] = true end
+    end
 end
 
 local function applyPu(data)
@@ -1007,6 +1052,7 @@ LoopInGameThreadWithDelay(1000, function()
 end)
 
 -- ask until the host answers; again after every map change (the host's travel, ours)
+-- Also watch Guest's LogBook for local discoveries (C scans, lore pickups, audio tapes) and forward them to Host!
 local lastAsk = 0
 LoopInGameThreadWithDelay(1000, function()
     if not safety.guest() then got = false; return end
@@ -1014,6 +1060,30 @@ LoopInGameThreadWithDelay(1000, function()
     local pawn = valid(pc) and pc.Pawn
     if not (pawn and valid(pawn) and pm() and gstate()) then return end
     if not got and os.time() - lastAsk >= 3 then lastAsk = os.time(); net.toHost("g.prog.hi", "") end
+    if lbReady and not applyingLb and net.lifecycle() == "active" then
+        local m = pm()
+        local lb = m and m.LogBook
+        if valid(lb) then
+            local n = #lb.Entries
+            local nowT = os.clock()
+            local sent = 0
+            for i = 1, n do
+                local o = lb.Entries[i].DataObject
+                if valid(o) then
+                    local p = path(o)
+                    if p and not lbKnown[p] and not lbSentUp[p] then
+                        if net.toHost("g.prog.lbadd", p) then
+                            lbKnown[p] = true
+                            lbSentUp[p] = nowT
+                            log("PT|prog guest -> host logbook entry %s", p:match("[^.]+$") or p)
+                            sent = sent + 1
+                            if sent >= 8 then break end
+                        end
+                    end
+                end
+            end
+        end
+    end
 end)
 RegisterLoadMapPostHook(function() got = false end)
 

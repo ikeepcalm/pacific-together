@@ -392,6 +392,7 @@ local function discoverAll()
                                                 end
                                                 return alive(found) and found or nil
                                             end, nil)
+                                            e.ownerLease = ownerLease
                                             e.addr = addr
                                             byAddr[addr] = cid
                                         end
@@ -400,6 +401,84 @@ local function discoverAll()
                             end)
                         end)
                     end
+                end
+            end
+        end
+    end
+
+    -- 3. Garage Cosmetic Wall Mounts (BP_Garage_Cosmetic_FramedMount_C: posters, neon signs, banners, guitars, trophies)
+    for _, mount in ipairs(FindAllOf("BP_Garage_Cosmetic_FramedMount_C") or {}) do
+        if alive(mount) and not isTransient(mount) then
+            local okC, c = pcall(function()
+                local ext = mount.BP_ExternalContainerComp
+                return alive(ext) and ext.Container or nil
+            end)
+            if okC and alive(c) then
+                local addr = c:GetAddress()
+                if not lootAddrs[addr] then
+                    local cid = universalKey(mount, 1)
+                    if cid then
+                        local ownerLease = common.lease(mount)
+                        local e = registerEntry(cid, function()
+                            local cur = common.resolve(ownerLease)
+                            if not alive(cur) then return nil end
+                            local ok2, c2 = pcall(function()
+                                local ext = cur.BP_ExternalContainerComp
+                                return alive(ext) and ext.Container or nil
+                            end)
+                            return (ok2 and alive(c2)) and c2 or nil
+                        end, nil)
+                        e.ownerLease = ownerLease
+                        e.addr = addr
+                        byAddr[addr] = cid
+                    end
+                end
+            end
+        end
+    end
+
+    -- 4. Remnant Ghost / Tombstone (BP_Lootable_Tombstone_C): EquipmentContainer is a NamedItemContainer (!slot=spec*n,...)
+    for _, tomb in ipairs(FindAllOf("BP_Lootable_Tombstone_C") or {}) do
+        if alive(tomb) and not isTransient(tomb) then
+            local okL, l = pcall(function() return tomb:K2_GetActorLocation() end)
+            if okL and l then
+                local cid = string.format("T:@%d,%d,%d", q20(l.X), q20(l.Y), q20(l.Z))
+                local ownerLease = common.lease(tomb)
+                local function getTombContainer()
+                    local cur = common.resolve(ownerLease)
+                    if not alive(cur) then return nil end
+                    local okE, ec = pcall(function() return cur.EquipmentContainer end)
+                    if okE and alive(ec) then return ec end
+                    -- Guest without a local save may spawn Tombstone with nil EquipmentContainer: initialize an empty NamedItemContainer!
+                    if common.netMode() == "client" then
+                        pcall(function()
+                            local im = FindFirstOf("BP_InventoryManager_C")
+                            local carEq = alive(im) and im.Inventory_CarEquip or nil
+                            if alive(carEq) then
+                                local out = {}
+                                cur:CopyEquipmentContainer(carEq, out)
+                                local cp = out.Copy
+                                if alive(cp) then
+                                    cp.Slots:ForEach(function(_, w)
+                                        local sl = w:get()
+                                        if alive(sl) then pcall(sl.RemoveAllItems, sl, {}) end
+                                    end)
+                                    cur:SetTombstoneContainer(cp)
+                                end
+                            end
+                        end)
+                        okE, ec = pcall(function() return cur.EquipmentContainer end)
+                        if okE and alive(ec) then return ec end
+                    end
+                    return nil
+                end
+                local e = registerEntry(cid, getTombContainer, nil)
+                e.ownerLease = ownerLease
+                local ec = getTombContainer()
+                if alive(ec) then
+                    local addr = ec:GetAddress()
+                    e.addr = addr
+                    byAddr[addr] = cid
                 end
             end
         end
@@ -481,6 +560,13 @@ local function applyMerged(e, c, mode, map, rev)
     if e.id == "I:PartsLocker.Incubator.1" then
         local sfx = package.loaded.stations_fx
         if sfx and sfx.onIncubatorContainerChanged then pcall(sfx.onIncubatorContainerChanged) end
+    elseif e.id == "I:Inventory_Tubes_In" or e.id == "I:Inventory_Tubes_Out" or e.id == "I:Inventory_GarageTransfer" then
+        local sfx = package.loaded.stations_fx
+        if sfx and sfx.onTubeContainerChanged then pcall(sfx.onTubeContainerChanged, e.id) end
+    elseif e.id:find("U:BP_Garage_Cosmetic_FramedMount@", 1, true) == 1 and e.ownerLease then
+        local owner = common.resolve(e.ownerLease)
+        local sfx = package.loaded.stations_fx
+        if alive(owner) and sfx and sfx.refreshCosmeticMount then pcall(sfx.refreshCosmeticMount, owner) end
     end
     return true, lay, actualMap
 end
@@ -643,7 +729,7 @@ net.on("g.stor.ret", function(_, data)
     local total = 0
     for token in data:gmatch("[^;]+") do
         local spec, n = token:match("^([^*]+)%*(%d+)$")
-        if spec and n and spec:match("^/Game/[%w_/%.-]+") then
+        if spec and n and not spec:find("..", 1, true) and not spec:find("/Engine/", 1, true) and spec:match("^/[%w_-]+/[%w_/%.-]+") then
             total = total + returnSpecToBackpack(spec, tonumber(n))
         end
     end

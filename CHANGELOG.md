@@ -5,6 +5,36 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+## [0.9.8.3] - 2026-12-29
+
+Network protocol **14**. The host and all guests need the same build.
+Supports Pacific Drive v1.15.0 (Steam build 21896301).
+
+### Added
+
+- **MEGA Route Planner Map Sync v3 (`world/routemap.lua`, `core/net.lua`, `main.lua`):** Full synchronization of `MaxRevealDepth`, per-leg rolled `DestinationRoute` (`URouteProfile`), tombstones, bidirectional junction scanning and rerolling (`g.rmap.act` / `g.rmap.fx`), live details-monitor tab and hovered-junction mirroring (`g.rmap.tbl` / `g.rmap.hover`), and remote wall-map projector/screen lighting without stealing the other player's camera.
+- **Ping System v2 (`ui/ping.lua`):** Rebound pings to side mouse buttons (`ThumbMouseButton` / `ThumbMouseButton2`) with smart interactable detection (`CurrentHighlight`, `LineTraceSingle` hit actor, and ray-nearest items/containers/stations), localized object names (`ItemArchetype.Title`, `TextHighlightData.Label`), colored native CustomDepth outlines (Host cyan-blue, Guest neon green) via `M_SelectionOutline_01` that preserve and restore original pre-ping CustomDepth/stencil values on expiry/replacement, and no vertical beam on outlined objects.
+- **Radiation Sync v3 (`player/radiation.lua`):** Deferred `BP_VolCascade_Radiation_C` spawning with `LoadAsset` fallback (works in the Garage), bidirectional 5 Hz held-anchor radiation streaming (`g.rad.held`), and client `APlayerCameraManager` actor-location sync so Guest's radiation HUD matches Host natively.
+- **Fabricator, Fax Machine, Z.E.T.I. & Garage Breaker Sync (`stations/stations_fx.lua`, `stations/garage.lua`):** Full state and live animation/Wwise sync for `BP_Garage_InventingBench` (tube door open angle, crafted items inside the open tube, blueprint chute, screen), `BP_Garage_Faxmachine` (blinking ready light, message text, shared read progression), `BP_Garage_RouteTuner` (Z.E.T.I. installation and boot sequence), and `BP_Garage_LightSwitch` (ON/OFF power breaker lever and audio).
+- **Mid/Late-Game Zone Story Mechanisms (`world/story_props.lua`, `core/net.lua`, `main.lua`):** Bidirectional interaction forwarding and visual state sync for Stabilizer Towers (`BP_BuildingFrame_Closed_Stabilizer`), Observation Tower buttons and facility switches (`BP_Frob_ObservationTower_Button`, `BP_Frob_Base`), Deep-Zone Barrier / Golden Gobbler Charge Arch (`BP_GoldenGobblerChargeArch`), Q06 Multi-Mural (`BP_multiMural`), world audio logs (`BP_Spawn_Resource_Grab_AudioLog`), and story tag triggers (`BP_TagSetterTrigger`).
+- **Bidirectional LogBook Sync (`world/progression.lua`, `core/net.lua`):** Guest scans (`C`), lore pickups, and audio tapes now sync Guest → Host (`g.prog.lbadd`, with automatic retry if delivery fails) so both players share every discovery in the authoritative LogBook.
+- **Crafting Bench, Garage Cosmetics & Spray Paint Live FX (`stations/stations_fx.lua`, `inventory/storage.lua`, `player/hands.lua`):**
+  - 3D crafting audio and sparks (`g.st.craftfx`) across the Garage Workbench, Car Trunk Crafting Mat, and World Crafting Bench.
+  - Full bidirectional sync and native visual refresh (`OnItemMounted`/`OnItemDismounted`, lights, and ambient audio) for all garage wall mounts (`BP_Garage_Cosmetic_FramedMount`: posters, neon signs, banners, guitars, trophies), plus `BP_Garage_CosmeticPrinter` and `BP_Garage_CosmeticsStation` screen/button sync.
+  - Live 3rd-person spray paint stream (`NS_Cosmetic_PaintSpray` with exact `PaintColor`) and Wwise audio for paint cans, paint strippers, and decals.
+- **World Friendly Dumpster Native Animations (`stations/stations.lua`):** Mirrors `Start Chargeup`, `SpawnItemFX` (lid bounce, spotlight, Niagara burst, Wwise SFX), and `FxWindDown` to Guests (`g.st.dumpfx`) without spawning duplicate loot.
+- **Remnant Tombstone Co-op Looting (`inventory/storage.lua`):** Registers `BP_Lootable_Tombstone_C.EquipmentContainer` (`NamedItemContainer`) under StorageSync v2.1 (`T:@x,y,z`) with safe Guest container initialization so two players can loot a fallen remnant simultaneously with zero dupes.
+
+### Fixed
+
+- **Transfer Tube & InOutBox Story Package Tray Sync (`stations/stations_fx.lua`, `inventory/storage.lua`):** Replaced Guest `StartLaunching` with visual-only launch smoke/SFX (`g.st.tubefx`), synchronized tray LEDs and `InOutBox` blinking (`g.st.tubes`), and triggered Host `OnItemCountChanged_Inbox` / `OnTransactionEnd_*` whenever Guest directly grabs or deposits story deliveries (e.g. Francis's Z.E.T.I. kit).
+- **High-Ping Custom Music & Prologue Car Radio Sync (`vehicle/radio.lua`):** Added half-RTT compensation, adaptive jitter-tolerant seek threshold, faster 3 s custom-track position heartbeats, immediate track-label refreshes, and full Prologue car (`BP_PlayerCar_Intro_C`) radio power, station-skip, and exterior-muffle sync.
+- **Version Alignment (`native/PacificTogetherNative/dllmain.cpp`, `tools/package/app/Launcher.cs`):** Aligned native `main.dll` and installer launcher versions to `0.9.8.3` to match Lua scripts.
+- **Upgrade Kit & Blueprint Node Preservation (`core/ids.lua`, `inventory/loot.lua`, `inventory/storage.lua`, `stations/stations.lua`):** Serialized `IP_ItemUpgrade` (`:u...`) and `IP_Blueprint` (`:r...`) with colon-safe encoding (`~`) and native `CreateUpgradeItem` / `CreateBlueprintItem` reconstruction so Upgrade Kits picked up, dropped, or stored by Guests never lose their upgrade node and can be installed by both players.
+- **Instant 0 ms Garage Upgrade Build Animation (`stations/garage.lua`, `stations/stations.lua`):** Hooked `BP_GarageInstallation_Spawner:On Status Effect Added to Some Item` on both Host and Guest so Upgrade Kit installations play the native `BP_scaffoldAssetBuild` hologram and VFX immediately instead of waiting for the 2.5 s poll.
+- **ARC Anchor Insertion Animation & Anchor Light Colors (`player/guestact.lua`, `player/hands.lua`, `player/radiation.lua`):** Hooked `BP_Carpart_Internal_Gobbler:AnchorAdded` for 0 ms bidirectional dissolve animations (`g.act.arcfx`), matched `ANCHOR_LIGHT` to exact `BP_HandManifestation_Anchor:SetupAnchorLight` colors, and turned off the green radiation `PointLight` on mirrored held anchors.
+- **Story/Expedition HUD, Oppy Map VO Loop & Radio Interstitial Label (`world/story.lua`, `world/progression.lua`, `vehicle/radio.lua`):** Hooked C++ `BaseDialogueManager:PlaySequence` / `DispatchEvent` with a guest watchdog and synced `*.OpenedRoutePlanner` tags to stop Oppy's Route Planner guide VO from replaying on Guests; synced objective visibility and `UpdateObjectiveVisualList` / safe `ExpandInitialState()` (fixing missing Expeditions objectives/waypoints and the `0x110` join crash); synced `BP_MusicManager:IsPlayingInterstitial()` so `"NOW PLAYING:"` shows `???` on Guests during radio broadcasts; and hid leftover `SM_repair_GodRays` on reset.
+
 ## [0.9.8.2] - 2026-12-29
 
 Network protocol **14**. The host and all guests need the same build.

@@ -667,7 +667,51 @@ net.on("g.st.dumpst", function(_, data)
 end)
 local dumpSentAt = 0 -- E debounce
 local dumpMuted = {}
+local dumpFxHooked = {}
+local dumpReplaying = false
 RegisterLoadMapPreHook(function() dumpMuted = {} end)
+net.on("g.st.dumpfx", function(_, data)
+    if not guest() or NODUMP or type(data) ~= "string" then return end
+    local key, cmd, arg = data:match("^([^|]+)|([^|]+)|(.*)$")
+    local d = key and dumpAt(key)
+    if not d then return end
+    dumpReplaying = true
+    pcall(function()
+        if cmd == "charge" then
+            d["Start Chargeup"](d, tonumber(arg) or 1.5)
+        elseif cmd == "pop" then
+            d:SpawnItemFX()
+        elseif cmd == "down" then
+            d:FxWindDown()
+        end
+    end)
+    dumpReplaying = false
+end)
+local function ensureDumpFxHooks()
+    if NODUMP then return end
+    local DUMP_PATH = "/Game/Gameplay/Boons/WorldStations/FriendlyDumpster/BP_WorldStation_FriendlyDumpster.BP_WorldStation_FriendlyDumpster_C:"
+    for _, spec in ipairs({
+        { fn = "Start Chargeup", cmd = "charge", hasFloat = true },
+        { fn = "SpawnItemFX",    cmd = "pop" },
+        { fn = "FxWindDown",     cmd = "down" },
+    }) do
+        local full = DUMP_PATH .. spec.fn
+        if not dumpFxHooked[full] and StaticFindObject(full):IsValid() then
+            dumpFxHooked[full] = true
+            pcall(RegisterHook, full, function(self, p1)
+                if NODUMP or dumpReplaying or not host() or #net.guests() == 0 then return end
+                local d = self:get()
+                if not real(d) then return end
+                local argStr = ""
+                if spec.hasFloat and p1 then
+                    local ok, v = pcall(function() return p1:get() end)
+                    if ok and type(v) == "number" then argStr = string.format("%.2f", v) end
+                end
+                net.toGuests("g.st.dumpfx", string.format("%s|%s|%s", dumpKey(d), spec.cmd, argStr))
+            end)
+        end
+    end
+end
 common.onKey("E", function()
     if NODUMP or not guest() then return end
     local hm = common.first("BP_HighlightManager_C")
@@ -681,6 +725,7 @@ common.onKey("E", function()
 end)
 LoopInGameThreadWithDelay(1000, function()
     if NODUMP or not safety.active() then return end
+    if host() then pcall(ensureDumpFxHooks) end
     if guest() and PTNative_Mute then
         for _, d in ipairs(FindAllOf(DUMP) or {}) do
             if real(d) and not dumpMuted[d:GetAddress()] then

@@ -134,6 +134,9 @@ local function spawnPeer(role, addr, wireQueue, peerList)
         settled = function(o) return o ~= nil end,
         path = function(a) return a._path end,
         spec = function(inst) return inst.spec end,
+        createInstance = function(p, s)
+            return { IsValid = function() return true end, HasAnyInternalFlags = function() return false end, spec = s, path = p }
+        end,
         setProps = function(inst, s) inst.spec = s end,
         archetype = function(p) return { IsValid = function() return true end, HasAnyInternalFlags = function() return false end, _path = p } end,
         system = function() return nil end,

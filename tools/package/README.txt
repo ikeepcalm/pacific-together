@@ -1,11 +1,11 @@
-Pacific Together 0.9.8.2 - co-op for Pacific Drive
+Pacific Together 0.9.8.3 - co-op for Pacific Drive
 ================================================
 
 Play Pacific Drive with a friend: one drives, one rides shotgun, both scavenge.
-Release 0.9.8.2: protocol 14. Both players need the same build and unified PT_Coop_P.pak.
+Release 0.9.8.3: protocol 14. Both players need the same build and unified PT_Coop_P.pak.
 Early access: fully playable, still being polished. If something breaks mid-run, press F9 for the rescue menu.
 
-Both players need this same mod version (0.9.8.2, protocol 14) and the supported Pacific Drive build, v1.15.0 (build 21896301), on Windows.
+Both players need this same mod version (0.9.8.3, protocol 14) and the supported Pacific Drive build, v1.15.0 (build 21896301), on Windows.
 
 Features
 - One car, two players (up to 4 in a lobby): either player can drive or ride shotgun, use the key, shifter, dome light,

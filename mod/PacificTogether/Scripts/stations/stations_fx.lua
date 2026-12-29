@@ -50,10 +50,12 @@ local lastChgSent, lastChgAt = "", 0
 local lastIncSent, lastIncAt = "", 0
 local lastBenchSent, lastBenchAt = "", 0
 local lastFaxSent, lastFaxAt = "", 0
+local lastPwrSwSent, lastPwrSwAt = "", 0
 local guestBenchAnimUntil = 0
 local benchSfxCache = {}
 local guestIncGraceUntil = 0
 local activeNozzles = {} -- playerId -> { pump, handle, char, fueling }
+local ext = { lastTubes = "", lastTubesAt = 0, lastCosmScr = nil, sfx = {}, sparkSys = nil, craftStopAt = 0 }
 
 RegisterLoadMapPreHook(function()
     actorCache = {}
@@ -61,6 +63,7 @@ RegisterLoadMapPreHook(function()
     lastIncSent, lastIncAt = "", 0
     lastBenchSent, lastBenchAt = "", 0
     lastFaxSent, lastFaxAt = "", 0
+    lastPwrSwSent, lastPwrSwAt = "", 0
     guestBenchAnimUntil = 0
     benchSfxCache = {}
     guestIncGraceUntil = 0
@@ -68,6 +71,7 @@ RegisterLoadMapPreHook(function()
     replayingShredThrow = false
     hostWasShredding = false
     activeNozzles = {}
+    ext.lastTubes, ext.lastTubesAt, ext.lastCosmScr, ext.sfx, ext.sparkSys, ext.craftStopAt = "", 0, nil, {}, nil, 0
 end)
 RegisterLoadMapPostHook(function() actorCache = {} end)
 
@@ -671,7 +675,7 @@ local SIMPLE_SPECS = {
     { cls = "BP_Garage_InOutBox_C", path = "/Game/Gameplay/CarGarage/Stations/InOutBox/BP_Garage_InOutBox.BP_Garage_InOutBox_C",
       fns = { "OpenInbox", "CloseInbox", "OpenOutbox", "CloseOutbox", "PlaySendOutboxSFX" } },
     { cls = "BP_GarageTransferTube_C", path = "/Game/Gameplay/CarGarage/Stations/GarageTransferTube/BP_GarageTransferTube.BP_GarageTransferTube_C",
-      fns = { "DoorOpen", "DoorClose", "StartLaunching" } },
+      fns = { "DoorOpen", "DoorClose" } },
     { cls = "BP_Garage_RouteTuner_C", path = "/Game/Gameplay/CarGarage/Stations/RouteTuner/BP_Garage_RouteTuner.BP_Garage_RouteTuner_C",
       fns = { "OpenDoors", "CloseDoors", "RouteInsert", "RouteRemove" } },
 }
@@ -918,6 +922,364 @@ net.on("g.st.faxopen", function(pc)
     end)
     replaying = false
     pcall(hostSyncFax, true)
+end)
+
+-- ====================================================================================================================
+-- 8. GARAGE POWER / LIGHT BREAKER SWITCH (BP_Garage_LightSwitch_C — ON/OFF red lever box)
+--    Host authoritative state (powerOn + highlight active + lever OnRot/OffRot + garagePoweredDown RTPC) + live throw FX!
+-- ====================================================================================================================
+
+local PWRSW_PATH = "/Game/Gameplay/CarGarage/PowerSwitch/BP_Garage_LightSwitch.BP_Garage_LightSwitch_C"
+
+local function readPwrSwitch(sw)
+    local on, hl = true, false
+    pcall(function()
+        if live(sw.PointLight_PowerOn) then on = sw.PointLight_PowerOn:IsVisible() == true end
+        if live(sw.Highlight) then hl = sw.Highlight:IsActive() == true end
+    end)
+    return on, hl
+end
+
+local function hostSyncPwrSwitch(force)
+    if common.netMode() ~= "listen" or #net.guests() == 0 then return end
+    local sw = firstLive("BP_Garage_LightSwitch_C")
+    if not live(sw) then return end
+    local on, hl = readPwrSwitch(sw)
+    local msg = string.format("%d|%d", on and 1 or 0, hl and 1 or 0)
+    local now = os.clock()
+    if force or msg ~= lastPwrSwSent or now - lastPwrSwAt >= 5.0 then
+        lastPwrSwSent, lastPwrSwAt = msg, now
+        net.toGuests("g.st.pwrsw", msg)
+    end
+end
+
+net.on("g.st.pwrsw", function(_, data)
+    if not safety.guest() or type(data) ~= "string" then return end
+    local onS, hlS = data:match("^([01])|([01])$")
+    if not onS then return end
+    local wantOn, wantHl = onS == "1", hlS == "1"
+    local sw = firstLive("BP_Garage_LightSwitch_C")
+    if not live(sw) then return end
+    local curOn, curHl = readPwrSwitch(sw)
+    if curOn == wantOn and curHl == wantHl then return end
+    replaying = true
+    pcall(function()
+        sw:SwapVisuals(wantOn)
+        if live(sw.SM_GarageLightSwitch_01) then
+            local xf = wantOn and sw.OnRot or sw.OffRot
+            if xf then sw.SM_GarageLightSwitch_01:K2_SetRelativeTransform(xf, false, {}, false) end
+        end
+        if live(sw.Highlight) then sw.Highlight:SetActive(wantHl, false) end
+        local ak = StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics")
+        local rtpc = StaticFindObject("/Game/WwiseAudio/Game_Parameters/Quests/q00_garagePoweredDown.q00_garagePoweredDown")
+        if live(ak) and live(rtpc) then
+            pcall(function() ak:SetRTPCValue(rtpc, wantOn and 0.0 or 1.0, 0, nil, FName("None")) end)
+        end
+    end)
+    replaying = false
+end)
+
+net.on("g.st.pwrswfx", function(pc)
+    if not safety.active() then return end
+    local sw = firstLive("BP_Garage_LightSwitch_C")
+    if live(sw) then
+        replaying = true
+        pcall(function()
+            if common.netMode() == "listen" then
+                -- Guest threw the breaker: run native interact on Host so quest/power updates!
+                if live(sw.Highlight) then
+                    sw["BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature"](sw, sw.Highlight, {})
+                end
+            else
+                if live(sw.Highlight) then sw.Highlight:SetActive(false, false) end
+                if live(sw.ThrowSwitchAnim) then sw.ThrowSwitchAnim:PlayFromStart() end
+                if live(sw.powerCycle) then sw.powerCycle:PlayFromStart() end
+                sw:SwapVisuals(true)
+            end
+        end)
+        replaying = false
+    end
+    if common.netMode() == "listen" then
+        for _, g in ipairs(net.guests()) do
+            if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.st.pwrswfx", "1") end
+        end
+        common.defer(600, function() pcall(hostSyncPwrSwitch, true) end)
+    end
+end)
+
+-- ====================================================================================================================
+-- 9. PNEUMATIC TRANSFER TUBE & IN/OUT BOX TRAY SYNC, CRAFTING BENCH LIVE FX, & GARAGE COSMETICS SYNC
+-- ====================================================================================================================
+
+local EXT_SFX = {
+    craft_start   = "/Game/WwiseAudio/Events/UI/ui_station/ui_crafting/ui_crafting_play.ui_crafting_play",
+    craft_stop    = "/Game/WwiseAudio/Events/UI/ui_station/ui_crafting/ui_crafting_lp_stop.ui_crafting_lp_stop",
+    craft_ok      = "/Game/WwiseAudio/Events/UI/ui_station/ui_crafting/ui_crafting_success_final_product.ui_crafting_success_final_product",
+    craft_open_g  = "/Game/WwiseAudio/Events/Props/garage/stations/crafting_garage/sfx_crafting_open_garage.sfx_crafting_open_garage",
+    craft_close_g = "/Game/WwiseAudio/Events/Props/garage/stations/crafting_garage/sfx_crafting_close_garage.sfx_crafting_close_garage",
+    craft_open_c  = "/Game/WwiseAudio/Events/Props/garage/stations/crafting_car/sfx_crafting_open_car.sfx_crafting_open_car",
+    craft_close_c = "/Game/WwiseAudio/Events/Props/garage/stations/crafting_car/sfx_crafting_close_car.sfx_crafting_close_car",
+    cprint_start  = "/Game/WwiseAudio/Events/Props/garage/stations/cosmeticPrinter/sfx_station_cosmeticPrinter_print_start.sfx_station_cosmeticPrinter_print_start",
+    cprint_done   = "/Game/WwiseAudio/Events/Props/garage/stations/cosmeticPrinter/sfx_station_cosmeticPrinter_print_complete.sfx_station_cosmeticPrinter_print_complete",
+}
+
+local function playExtSfx(key, loc, ctx)
+    pcall(function()
+        local p = EXT_SFX[key]
+        if not p then return end
+        local ev = ext.sfx[key]
+        if not live(ev) then
+            ev = StaticFindObject(p)
+            if not live(ev) then pcall(LoadAsset, p); ev = StaticFindObject(p) end
+            if live(ev) then ext.sfx[key] = ev end
+        end
+        local ak = StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics")
+        if live(ak) and live(ev) and live(ctx) then
+            ak:PostEventAtLocation(ev, loc, { Pitch = 0, Yaw = 0, Roll = 0 }, "", ctx)
+        end
+    end)
+end
+
+local function spawnCraftSparks(loc, ctx)
+    pcall(function()
+        if not live(ext.sparkSys) then
+            local sp = "/Game/VFX/Items/Tools/Healer/NS_Healer_Spark.NS_Healer_Spark"
+            ext.sparkSys = StaticFindObject(sp)
+            if not live(ext.sparkSys) then pcall(LoadAsset, sp); ext.sparkSys = StaticFindObject(sp) end
+        end
+        local nfl = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary")
+        if live(nfl) and live(ext.sparkSys) and live(ctx) then
+            nfl:SpawnSystemAtLocation(ctx, ext.sparkSys, loc, { Pitch = 0, Yaw = 0, Roll = 0 }, { X = 0.75, Y = 0.75, Z = 0.75 }, true, true, 0, true)
+        end
+    end)
+end
+
+-- 9A. TransferTube & InOutBox tray/LED/story-package state sync (Host authoritative; visual-only launch on Guest)
+local function hostSyncTubes(force)
+    if common.netMode() ~= "listen" or #net.guests() == 0 then return end
+    local tube = firstLive("BP_GarageTransferTube_C")
+    local ioBox = firstLive("BP_Garage_InOutBox_C")
+    if not (live(tube) or live(ioBox)) then return end
+    local hasSpit, tOpen, tLaunch, inCnt, outCnt = 0, 0, 0, 0, 0
+    if live(tube) then
+        pcall(function()
+            local o = {}
+            tube:AreThereItemsToSpitOut(o)
+            hasSpit = (o.ReturnValue == true or o["Are There Items"] == true) and 1 or 0
+            tOpen = tube.ContainerOpen and 1 or 0
+            tLaunch = tube.IsLaunching and 1 or 0
+        end)
+    end
+    if live(ioBox) then
+        pcall(function()
+            if live(ioBox.InboxContainer) then inCnt = ioBox.InboxContainer:GetNumItems() or 0 end
+            if live(ioBox.OutboxContainer) then outCnt = ioBox.OutboxContainer:GetNumItems() or 0 end
+        end)
+    end
+    local msg = string.format("%d|%d|%d|%d|%d", hasSpit, tOpen, tLaunch, inCnt, outCnt)
+    local now = os.clock()
+    if force or msg ~= ext.lastTubes or now - ext.lastTubesAt >= 4.0 then
+        ext.lastTubes, ext.lastTubesAt = msg, now
+        net.toGuests("g.st.tubes", msg)
+    end
+end
+
+-- Called by storage.lua whenever Inventory_Tubes_In / Inventory_Tubes_Out / Inventory_GarageTransfer updates!
+function M.onTubeContainerChanged(cid)
+    if not safety.active() then return end
+    local ioBox = firstLive("BP_Garage_InOutBox_C")
+    local tube = firstLive("BP_GarageTransferTube_C")
+    if live(ioBox) then
+        pcall(function()
+            if cid == "I:Inventory_Tubes_In" then
+                ioBox:OnItemCountChanged_Inbox()
+                if common.netMode() == "listen" and live(ioBox.InboxContainer) then
+                    ioBox:OnTransactionEnd_Inbox(ioBox.InboxContainer)
+                end
+            elseif cid == "I:Inventory_Tubes_Out" then
+                if common.netMode() == "listen" and live(ioBox.OutboxContainer) then
+                    ioBox:OnTransactionEnd_Outbox(ioBox.OutboxContainer)
+                end
+            end
+        end)
+    end
+    if live(tube) and cid == "I:Inventory_GarageTransfer" then
+        pcall(function() tube:UpdateHighlight() end)
+    end
+    if common.netMode() == "listen" and #net.guests() > 0 then
+        common.defer(50, function() pcall(hostSyncTubes, true) end)
+    end
+end
+
+net.on("g.st.tubes", function(_, data)
+    if not safety.guest() or type(data) ~= "string" then return end
+    local spitS, openS, lchS, inS, outS = data:match("^([01])|([01])|([01])|(%d+)|(%d+)$")
+    if not spitS then return end
+    local hasSpit, wantOpen, inCnt = spitS == "1", openS == "1", tonumber(inS) or 0
+    local tube = firstLive("BP_GarageTransferTube_C")
+    if live(tube) then
+        replaying = true
+        pcall(function()
+            tube.ContainerOpen = wantOpen
+            if live(tube.MDI_lightRed) then
+                tube.MDI_lightRed:SetScalarParameterValue(FName("Pulse Strip Speed"), hasSpit and 2.0 or 0.0)
+            end
+            tube:UpdateHighlight()
+        end)
+        replaying = false
+    end
+    local ioBox = firstLive("BP_Garage_InOutBox_C")
+    if live(ioBox) then
+        replaying = true
+        pcall(function()
+            ioBox:OnItemCountChanged_Inbox()
+            if inCnt > 0 then ioBox:Blinking() else ioBox:StopBlinking() end
+        end)
+        replaying = false
+    end
+end)
+
+-- Visual-only TransferTube launch VFX/SFX on Guest (zero duplicate spawned items!)
+net.on("g.st.tubefx", function(_, kind)
+    if not safety.guest() then return end
+    local tube = firstLive("BP_GarageTransferTube_C")
+    if not live(tube) then return end
+    replaying = true
+    pcall(function()
+        if kind == "launch" then
+            tube:LaunchSFX()
+            if live(tube.NS_TransferTube_LargeSmoke) then tube.NS_TransferTube_LargeSmoke:Activate(false) end
+        elseif kind == "start" then
+            tube:SendSFX()
+        elseif kind == "end" then
+            tube:ReceiveSFX()
+        end
+    end)
+    replaying = false
+end)
+
+-- 9B. Crafting Bench & Trunk Crafting Mat live SFX & Sparks (3-4 players via net.share event!)
+local function nearestCraftBenchLoc()
+    local pc = UEHelpers.GetPlayerController()
+    local pawn = live(pc) and pc.Pawn or nil
+    if not live(pawn) then return nil, "g" end
+    local pl = pawn:K2_GetActorLocation()
+    local bestLoc, bestKind, bestD2 = { X = pl.X, Y = pl.Y, Z = pl.Z + 20 }, "g", 420 * 420
+    for _, spec in ipairs({
+        { cls = "BP_Garage_CraftingTable_01_New_C", kind = "g" },
+        { cls = "BP_WorldStation_CraftingBench_C", kind = "g" },
+        { cls = "BP_CarPart_Crafting_Trunk_Basic_01_C", kind = "c" },
+        { cls = "BP_CarPart_Crafting_Trunk_Basic_02_C", kind = "c" },
+    }) do
+        for _, a in ipairs(FindAllOf(spec.cls) or {}) do
+            if live(a) and not isTransient(a) then
+                local okL, l = pcall(function() return a:K2_GetActorLocation() end)
+                if okL and l then
+                    local d2 = (l.X - pl.X)^2 + (l.Y - pl.Y)^2 + (l.Z - pl.Z)^2
+                    if d2 < bestD2 then
+                        bestD2 = d2
+                        bestKind = spec.kind
+                        bestLoc = { X = l.X, Y = l.Y, Z = l.Z + 85 }
+                    end
+                end
+            end
+        end
+    end
+    return bestLoc, bestKind
+end
+
+net.share("g.st.craftfx", function(_, data, from)
+    if not safety.active() or type(data) ~= "string" then return end
+    local ev, xS, yS, zS = data:match("^([%w_]+)|([%-%.%d]+)|([%-%.%d]+)|([%-%.%d]+)$")
+    local x, y, z = tonumber(xS), tonumber(yS), tonumber(zS)
+    if not (ev and x and y and z) then return end
+    local ch = charByPlayerId(from) or firstLive("BP_Garage_CraftingTable_01_New_C")
+    if not live(ch) then
+        local pc = UEHelpers.GetPlayerController()
+        ch = live(pc) and pc.Pawn or nil
+    end
+    if not live(ch) then return end
+    local loc = { X = x, Y = y, Z = z }
+    if ev == "start" then
+        playExtSfx("craft_start", loc, ch)
+        spawnCraftSparks(loc, ch)
+    elseif ev == "stop" then
+        playExtSfx("craft_stop", loc, ch)
+    elseif ev == "ok" then
+        playExtSfx("craft_ok", loc, ch)
+        spawnCraftSparks(loc, ch)
+    elseif ev == "openg" then
+        playExtSfx("craft_open_g", loc, ch)
+    elseif ev == "closeg" then
+        playExtSfx("craft_close_g", loc, ch)
+    elseif ev == "openc" then
+        playExtSfx("craft_open_c", loc, ch)
+    elseif ev == "closec" then
+        playExtSfx("craft_close_c", loc, ch)
+    end
+end, true)
+
+-- 9C. Garage Cosmetics: FramedMount live visual refresh (posters, neons, banners, guitars, trophies) + CosmeticPrinter & Station sync
+function M.refreshCosmeticMount(mount)
+    if not live(mount) or isTransient(mount) then return end
+    replaying = true
+    pcall(function()
+        local extComp = mount.BP_ExternalContainerComp
+        local c = live(extComp) and extComp.Container or nil
+        if not live(c) then return end
+        local items = {}
+        c:GetAllItems(items)
+        local item = items[1] and items[1]:get() or nil
+        if live(item) then
+            mount:OnItemMounted(nil, item)
+        else
+            mount:OnItemDismounted(nil, nil)
+            pcall(function() mount:ResetMesh() end)
+            pcall(function() mount:LightDisable() end)
+            pcall(function() mount:TeardownAudio() end)
+        end
+    end)
+    replaying = false
+end
+
+net.on("g.st.cprint", function(pc, kind)
+    if not safety.active() then return end
+    local pr = firstLive("BP_Garage_CosmeticPrinter_C")
+    if live(pr) then
+        replaying = true
+        pcall(function()
+            local loc = pr:K2_GetActorLocation()
+            if kind == "on" then
+                pr:ButtonAnimOn()
+                playExtSfx("cprint_start", loc, pr)
+            elseif kind == "off" then
+                pr:ButtonAnimOff()
+            elseif kind == "done" then
+                playExtSfx("cprint_done", loc, pr)
+            end
+        end)
+        replaying = false
+    end
+    if common.netMode() == "listen" then
+        for _, g in ipairs(net.guests()) do
+            if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.st.cprint", kind) end
+        end
+    end
+end)
+
+net.on("g.st.cosmscr", function(pc, state)
+    if not safety.active() then return end
+    local st = firstLive("BP_Garage_CosmeticsStation_C")
+    if live(st) then
+        replaying = true
+        pcall(function() st:SetScreenActive(state == "1") end)
+        replaying = false
+    end
+    if common.netMode() == "listen" then
+        for _, g in ipairs(net.guests()) do
+            if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.st.cosmscr", state) end
+        end
+    end
 end)
 
 -- ====================================================================================================================
@@ -1203,6 +1565,115 @@ local function ensureHooks()
             end
         end)
     end
+
+    -- 8. Garage Power Breaker Switch (BP_Garage_LightSwitch_C)
+    local pwrFn = PWRSW_PATH .. ":BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature"
+    if not hooked[pwrFn] and live(firstLive("BP_Garage_LightSwitch_C")) and StaticFindObject(pwrFn):IsValid() then
+        hooked[pwrFn] = true
+        pcall(RegisterHook, pwrFn, function()
+            if not safety.active() or replaying then return end
+            if common.netMode() == "listen" then
+                if #net.guests() > 0 then net.toGuests("g.st.pwrswfx", "1") end
+                common.defer(600, function() pcall(hostSyncPwrSwitch, true) end)
+            elseif safety.guest() then
+                net.toHost("g.st.pwrswfx", "1")
+            end
+        end)
+    end
+
+    -- 9A. TransferTube visual-only launch/transfer hooks (Host -> Guest)
+    if live(firstLive("BP_GarageTransferTube_C")) then
+        local TT = "/Game/Gameplay/CarGarage/Stations/GarageTransferTube/BP_GarageTransferTube.BP_GarageTransferTube_C:"
+        for _, pair in ipairs({ { "VFX_OnLaunch", "launch" }, { "VFX_OnStartTransfer", "start" }, { "VFX_OnEndTransfer", "end" } }) do
+            local full = TT .. pair[1]
+            if not hooked[full] and StaticFindObject(full):IsValid() then
+                hooked[full] = true
+                pcall(RegisterHook, full, function()
+                    if not safety.active() or replaying or common.netMode() ~= "listen" or #net.guests() == 0 then return end
+                    net.toGuests("g.st.tubefx", pair[2])
+                    common.defer(150, function() pcall(hostSyncTubes, true) end)
+                end)
+            end
+        end
+    end
+
+    -- 9B. Crafting Bench / Trunk Crafting Mat live SFX & Sparks hooks (Host & Guest via net.share!)
+    local craftSoundFn = "/Game/UI/Inventory/CraftingUI/UMG_CraftingUI_CraftButton.UMG_CraftingUI_CraftButton_C:SetPlayingSound"
+    if not hooked[craftSoundFn] and StaticFindObject(craftSoundFn):IsValid() then
+        hooked[craftSoundFn] = true
+        pcall(RegisterHook, craftSoundFn, function(_, playingP, successP)
+            if not safety.active() then return end
+            local playing = false
+            local success = false
+            pcall(function() playing = playingP:get() == true end)
+            pcall(function() success = successP:get() == true end)
+            local loc = nearestCraftBenchLoc()
+            if not loc then return end
+            local ev = success and "ok" or (playing and "start" or "stop")
+            if ev == "stop" then
+                local now = os.clock()
+                if now < ext.craftStopAt then return end
+                ext.craftStopAt = now + 0.15
+            end
+            net.send("g.st.craftfx", string.format("%s|%.1f|%.1f|%.1f", ev, loc.X, loc.Y, loc.Z))
+        end)
+    end
+    for _, spec in ipairs({
+        { path = "/Game/Gameplay/CarGarage/Stations/CraftingStation/BP_Garage_CraftingTable_01_New.BP_Garage_CraftingTable_01_New_C", kind = "g" },
+        { path = "/Game/Gameplay/Boons/WorldStations/CraftBench/BP_WorldStation_CraftingBench.BP_WorldStation_CraftingBench_C", kind = "g" },
+        { path = "/Game/Gameplay/Inventory/Items/Car/Crafting/Crafting_Trunk_Basic_01/BP_CarPart_Crafting_Trunk_Basic_01.BP_CarPart_Crafting_Trunk_Basic_01_C", kind = "c" },
+        { path = "/Game/Gameplay/Inventory/Items/Car/Crafting/Crafting_Trunk_Basic_02/BP_CarPart_Crafting_Trunk_Basic_02.BP_CarPart_Crafting_Trunk_Basic_02_C", kind = "c" },
+    }) do
+        local closeFn = spec.path .. ":OnEquipClosed"
+        if not hooked[closeFn] and StaticFindObject(closeFn):IsValid() then
+            hooked[closeFn] = true
+            pcall(RegisterHook, closeFn, function(self)
+                if not safety.active() then return end
+                local a = self:get()
+                if not live(a) then return end
+                local okL, l = pcall(function() return a:K2_GetActorLocation() end)
+                if okL and l then
+                    net.send("g.st.craftfx", string.format("close%s|%.1f|%.1f|%.1f", spec.kind, l.X, l.Y, l.Z + 60))
+                end
+            end)
+        end
+    end
+
+    -- 9C. Cosmetic Printer & Detailing Station hooks
+    if live(firstLive("BP_Garage_CosmeticPrinter_C")) then
+        local CP = "/Game/Gameplay/CarGarage/Stations/CosmeticPrinter/BP_Garage_CosmeticPrinter.BP_Garage_CosmeticPrinter_C:"
+        for _, pair in ipairs({ { "ButtonAnimOn", "on" }, { "ButtonAnimOff", "off" }, { "TryBuyCosmetic", "done" } }) do
+            local full = CP .. pair[1]
+            if not hooked[full] and StaticFindObject(full):IsValid() then
+                hooked[full] = true
+                pcall(RegisterHook, full, function()
+                    if not safety.active() or replaying then return end
+                    if common.netMode() == "listen" then
+                        if #net.guests() > 0 then net.toGuests("g.st.cprint", pair[2]) end
+                    elseif safety.guest() then
+                        net.toHost("g.st.cprint", pair[2])
+                    end
+                end)
+            end
+        end
+    end
+    if live(firstLive("BP_Garage_CosmeticsStation_C")) then
+        local CS = "/Game/Gameplay/CarGarage/Stations/CosmeticsStation/BP_Garage_CosmeticsStation.BP_Garage_CosmeticsStation_C:SetScreenActive"
+        if not hooked[CS] and StaticFindObject(CS):IsValid() then
+            hooked[CS] = true
+            pcall(RegisterHook, CS, function(_, onP)
+                if not safety.active() or replaying then return end
+                local on = false
+                pcall(function() on = onP:get() == true end)
+                local msg = on and "1" or "0"
+                if common.netMode() == "listen" then
+                    if #net.guests() > 0 then net.toGuests("g.st.cosmscr", msg) end
+                elseif safety.guest() then
+                    net.toHost("g.st.cosmscr", msg)
+                end
+            end)
+        end
+    end
 end
 
 LoopInGameThreadWithDelay(1000, function()
@@ -1215,6 +1686,8 @@ LoopInGameThreadWithDelay(1000, function()
         pcall(hostSyncIncubator, false)
         pcall(hostSyncBench, false)
         pcall(hostSyncFax, false)
+        pcall(hostSyncPwrSwitch, false)
+        pcall(hostSyncTubes, false)
         -- Detect when Host's Part Shredder finishes dispensing -> notify Guests to turn off beams/particles/audio cleanly!
         local sh = firstLive("BP_Garage_PartShredder_C")
         if live(sh) then

@@ -303,6 +303,21 @@ local function dropMirror(key)
         stopNativeTool(m, true)
         mirrorActors[m.actor:GetAddress()] = nil
     end
+    if valid(m.sprayComp) then
+        pcall(function() m.sprayComp:DeactivateImmediate() end)
+        pcall(function() m.sprayComp:Deactivate() end)
+        m.sprayComp = nil
+    end
+    if m.sprayOn and valid(m.actor) then
+        m.sprayOn = false
+        pcall(function()
+            local ak = StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics")
+            local ev = loadObj("/Game/WwiseAudio/Events/Props/props_interactables/props_int_sprayCan_stop.props_int_sprayCan_stop")
+            if valid(ak) and valid(ev) then
+                ak:PostEventAtLocation(ev, m.actor:K2_GetActorLocation(), { Pitch = 0, Yaw = 0, Roll = 0 }, "", m.actor)
+            end
+        end)
+    end
     for _, a in ipairs(m.parts) do
         if valid(a) then
             mirrorActors[a:GetAddress()] = nil
@@ -828,6 +843,11 @@ local ONESHOT_ASSETS = {
     flare_vfx  = "/Game/VFX/Gameplay/Items/Flare/NS_strikeSparks.NS_strikeSparks",
     flash_on   = "/Game/WwiseAudio/Events/Tools/lantern/sfx_tool_crude_flashlight_start.sfx_tool_crude_flashlight_start",
     flash_off  = "/Game/WwiseAudio/Events/Tools/lantern/sfx_tool_crude_flashlight_stop.sfx_tool_crude_flashlight_stop",
+    paint_vfx  = "/Game/VFX/Items/Car/Cosmetic/Paint/NS_Cosmetic_PaintSpray.NS_Cosmetic_PaintSpray",
+    paint_on   = "/Game/WwiseAudio/Events/Props/props_interactables/props_int_sprayCan_start.props_int_sprayCan_start",
+    paint_off  = "/Game/WwiseAudio/Events/Props/props_interactables/props_int_sprayCan_stop.props_int_sprayCan_stop",
+    decal_use  = "/Game/WwiseAudio/Events/Tools/decal/sfx_tool_decal_use.sfx_tool_decal_use",
+    decal_on   = "/Game/WwiseAudio/Events/Tools/decal/sfx_tool_decal_on.sfx_tool_decal_on",
 }
 local fxCache = {}
 local function loadAssetCached(key)
@@ -1014,15 +1034,64 @@ net.share("g.hands.hit", function(_, data, from)
     end
 end,true)
 
--- Continuous tool action: drives native BP_Tool_Target_* animations directly (Scrapper / Vacuum / Hammer / Blowtorch)
+-- Continuous tool action: drives native BP_Tool_Target_* animations directly (Scrapper / Vacuum / Hammer / Blowtorch / Paint / Decal)
 net.share("g.hands.act", function(_, data, from)
     if not safety.active() then return end
-    local kind, onStr, x, y, z = data:match("^([^|]+)|([01])|?([%-%.%d]*)|?([%-%.%d]*)|?([%-%.%d]*)$")
+    local kind, onStr, x, y, z = data:match("^([^|]+)|([012])|?([%-%.%d]*)|?([%-%.%d]*)|?([%-%.%d]*)$")
     if not kind then return end
     local on = onStr == "1"
+    local m = mirrorForId(from)
+    local c = charForId(from)
+    if kind == "paint" or kind == "decal" then
+        local loc = (m and valid(m.actor)) and m.actor:K2_GetActorLocation() or (valid(c) and c:K2_GetActorLocation())
+        if kind == "decal" then
+            if loc and valid(c) then
+                if onStr == "1" then playSFXAt(c, "decal_use", loc)
+                elseif onStr == "2" then playSFXAt(c, "decal_on", loc) end
+            end
+            return
+        end
+        if on then
+            if m and valid(m.actor) then
+                local r, g, b = tonumber(x) or 0.9, tonumber(y) or 0.9, tonumber(z) or 0.9
+                pcall(function()
+                    if not valid(m.sprayComp) then
+                        local sys = loadAssetCached("paint_vfx")
+                        if valid(sys) and valid(NIAGARA_C) then
+                            local nc = m.actor:AddComponentByClass(NIAGARA_C, false, IDENT, false)
+                            if valid(nc) then
+                                nc:K2_AttachToComponent(m.actor.RootComponent, FName("None"), 0, 0, 0, false)
+                                nc:K2_SetRelativeLocation({ X = 0, Y = 0, Z = 16 }, false, {}, false)
+                                nc:SetAsset(sys, true)
+                                m.sprayComp = nc
+                            end
+                        end
+                    end
+                    if valid(m.sprayComp) then
+                        local col = { R = r, G = g, B = b, A = 1.0 }
+                        pcall(function() m.sprayComp:SetColorParameter(FName("PaintColor"), col) end)
+                        pcall(function() m.sprayComp:SetNiagaraVariableLinearColor("PaintColor", col) end)
+                        m.sprayComp:Activate(false)
+                    end
+                end)
+                if not m.sprayOn and loc and valid(c) then
+                    m.sprayOn = true
+                    playSFXAt(c, "paint_on", loc)
+                end
+            end
+        else
+            if m then
+                if valid(m.sprayComp) then pcall(function() m.sprayComp:Deactivate() end) end
+                if m.sprayOn and loc and valid(c) then
+                    m.sprayOn = false
+                    playSFXAt(c, "paint_off", loc)
+                end
+            end
+        end
+        return
+    end
     local hasPos = (x ~= "" and y ~= "" and z ~= "")
     local loc = hasPos and { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) } or nil
-    local m = mirrorForId(from)
     if on then
         if kind=="pry" then return end
         local cur = activeFX[from]
@@ -1483,6 +1552,42 @@ local function hookUse()
         end
     end)
     hookTool(HEAL .. "TorchAnimEnd", function(self) if safety.active() and not isMirrorSelf(self) then send("g.hands.act", "heal|0") end end)
+
+    -- 6. Spray Paint Can, Paint Stripper & Decal Tube: live 3rd-person spray Niagara cone (exact paint color!) & Wwise SFX
+    local PAINT = "/Game/Gameplay/Inventory/Items/Car/Cosmetic/Paint/BP_Tool_Target_Paint.BP_Tool_Target_Paint_C:"
+    hookTool(PAINT .. "OnSpinUpStarted", function(self)
+        if not safety.active() or isMirrorSelf(self) then return end
+        local t = self:get()
+        if not valid(t) then return end
+        local isDecal = false
+        pcall(function() isDecal = t.IsDecalApplier == true end)
+        if isDecal then
+            send("g.hands.act", "decal|1")
+        else
+            local r, g, b = 0.85, 0.85, 0.85
+            pcall(function()
+                local col = t.PaintColor
+                if col and type(col.R) == "number" then r, g, b = col.R, col.G, col.B end
+            end)
+            send("g.hands.act", string.format("paint|1|%.2f|%.2f|%.2f", r, g, b))
+        end
+    end)
+    for _, stopEv in ipairs({ "OnSpinDownStarted", "OnAbortStarted" }) do
+        hookTool(PAINT .. stopEv, function(self)
+            if not safety.active() or isMirrorSelf(self) then return end
+            local t = self:get()
+            local isDecal = false
+            if valid(t) then pcall(function() isDecal = t.IsDecalApplier == true end) end
+            send("g.hands.act", isDecal and "decal|0" or "paint|0")
+        end)
+    end
+    hookTool(PAINT .. "OnUseComplete", function(self)
+        if not safety.active() or isMirrorSelf(self) then return end
+        local t = self:get()
+        local isDecal = false
+        if valid(t) then pcall(function() isDecal = t.IsDecalApplier == true end) end
+        send("g.hands.act", isDecal and "decal|2" or "paint|0")
+    end)
 end
 
 -- Map change frees every object we hold
