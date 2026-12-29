@@ -17,11 +17,23 @@ if os.getenv("PT_MUTATE") == "noprog" then return M end
 local CHUNK = 28000
 local SKIP = { ["WB.WorldState.TimeOfDay"] = true, ["WB.Statistics.Fuel.Spent"] = true } -- change every frame while driving; world.lua owns time and weather; WB.Quests/Missions belong to story.lua
 
--- WB.Quests/WB.Missions tags are the guest's own mirror of the active story (story.lua); only the finished flags travel (pt2-story)
+-- WB.Quests/WB.Missions tags are the guest's own mirror of the active story (story.lua); finished flags and world/station
+-- state tags (Expeditions/Z.E.T.I. install, BoughtScanner, HardDriveSent, QueuedItem, CuredQuirk, etc.) must travel!
 local STORYDONE = os.getenv("PT_MUTATE") ~= "nostoryprog"
+local function keepStoryTag(tag)
+    if not STORYDONE then return false end
+    if tag:find("^WB%.Missions%.Expeditions%.") then return true end
+    if tag:find("%.Completed$") or tag:find("Installed$") or tag:find("Unlocked$") or tag:find("Enabled$")
+        or tag:find("Activated$") or tag:find("Opened$") or tag:find("%.BoughtScanner$")
+        or tag:find("%.HardDriveSent$") or tag:find("%.QueuedItem$") or tag:find("%.GetReusableChecklist$")
+        or tag:find("%.CuredQuirk$") or tag:find("%.UsedInventingStation$") then
+        return true
+    end
+    return false
+end
 local function skipTag(tag)
     if SKIP[tag] or tag:find("^WB%.Statistics%.") then return true end -- the guest counts its own statistics (playtest #4: mileage and radiation damage rewritten every 2 s)
-    if tag:find("^WB%.Quests%.") or tag:find("^WB%.Missions%.") then return not (STORYDONE and tag:find("%.Completed$")) end
+    if tag:find("^WB%.Quests%.") or tag:find("^WB%.Missions%.") then return not keepStoryTag(tag) end
     return false
 end
 

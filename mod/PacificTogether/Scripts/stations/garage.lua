@@ -23,8 +23,24 @@ local SW = {
     { "GSS_Garage_ExitGateOpened", "GarageFrontDoor", "BP_Director_GSS_GarageExitGate_C" },
     { "GSS_Garage_DoorToLobbyEnabled", "GarageDoorToLobby" },
     { "GSS_RoutePlanner_Enabled", "RoutePlanner" },
+    { "GSS_ZETI_Enabled", "ZetiDevice", "BP_Director_GSS_ZetiDevice_C" },
+    { "GSS_FigEnabled", "FigEnabled", "BP_Director_GSS_FigEnabled_C" },
+    { "GSS_PartShredderAllowed", "PartShredder" },
+    { "GSS_Junction_ExitGatesClosed", "JunctionGates" },
+    { "GSS_AbandonRunEnabled", "AbandonRun", "BP_Director_GSS_AbandonRunEnabled_C" },
+    { "GSS_MainQuestsDormancy", "MainQuestsDormancy" },
 }
-local function asset(n) return StaticFindObject("/Game/Systems/GlobalStateSwitches/" .. n .. "." .. n) end
+local swCache = {}
+RegisterLoadMapPreHook(function() swCache = {} end)
+local function asset(n)
+    local a = swCache[n]
+    if a and a:IsValid() then return a end
+    local p = "/Game/Systems/GlobalStateSwitches/" .. n .. "." .. n
+    a = StaticFindObject(p)
+    if not (a and a:IsValid()) then pcall(LoadAsset, p); a = StaticFindObject(p) end
+    if a and a:IsValid() then swCache[n] = a end
+    return a
+end
 local function gi() local g = FindFirstOf("DrivingGameInstance"); return live(g) and g or nil end
 
 local function netted() local m = common.netMode(); return m == "listen" or m == "client" end
@@ -287,11 +303,12 @@ local function applyUpgrades(data)
         end
     end
     if anyReset then
-        -- Extinguish any ceiling CarRepairer green lightning bolts that may have started before ResetUpgrades ran
+        -- Extinguish any ceiling CarRepairer green lightning bolts and god-ray cones that lingered before ResetUpgrades ran
         for _, cr in ipairs(FindAllOf("BP_Garage_CarRepairer_C") or {}) do
             if live(cr) then
                 pcall(function() cr["Healing FX Off"](cr) end)
                 pcall(function() cr:FadeOutRaysSFX() end)
+                pcall(function() if live(cr.SM_repair_GodRays) then cr.SM_repair_GodRays:SetVisibility(false, true) end end)
             end
         end
     end
@@ -311,7 +328,7 @@ local function applyUpgrades(data)
                     local present = false
                     for _, h in ipairs(have) do if h == c then present = true end end
                     local cls = StaticFindObject(c)
-                    if not (cls and cls:IsValid()) then cls = LoadAsset(c) end
+                    if not (cls and cls:IsValid()) then pcall(LoadAsset, c); cls = StaticFindObject(c) end
                     if not present and cls and cls:IsValid() then
                         budget = budget - 1
                         M.applying = true -- stations.lua: this install is the host's, not the guest's own
@@ -406,7 +423,7 @@ RegisterLoadMapPostHook(function() done, tries, screenOn, baselineUpDone, mapLoa
 -- Instant live garage upgrade build animation (Host -> Guests, 0 ms latency):
 -- When Host builds a new station/upgrade in the garage (SuppressBuildVFX == false), push g.garage.live immediately so
 -- Guests run InstallSpecificUpgrade(cls, false) and see the full native BP_scaffoldAssetBuild hologram + audio!
-local liveUpHooked, suppressLiveBroadcast = false, false
+local liveUpHooked, liveSeHooked, suppressLiveBroadcast = false, false, false
 function M.broadcastLive(name, clsPath, excludePc)
     if not M.enabled or safety.guest() then return end
     local payload = name .. "\t" .. clsPath
@@ -418,20 +435,42 @@ function M.broadcastLive(name, clsPath, excludePc)
     lastUpCheck = 0
 end
 local function hookHostUpgrade()
-    if liveUpHooked or not live(FindFirstOf("BP_GarageInstallation_Spawner_C")) then return end
-    local ok = pcall(RegisterHook, "/Game/Gameplay/CarGarage/BP_GarageInstallation_Spawner.BP_GarageInstallation_Spawner_C:InstallSpecificUpgrade", function(self, cls, suppress)
-        if not M.enabled or suppressLiveBroadcast or safety.guest() or not safety.active() then return end
-        if #net.guests() == 0 or os.clock() - mapLoadedAt < 4 then return end
-        local okS, sup = pcall(function() return suppress:get() end)
-        if okS and sup == true then return end -- load/debug restore, not a live build
-        local s, c = self:get(), cls:get()
-        if not (live(s) and live(c)) then return end
-        local name = s:GetFName():ToString()
-        local cp = c:GetFullName():gsub("^%S+ ", "")
-        M.broadcastLive(name, cp, nil)
-        log("PT|garage live upgrade pushed %s on %s", cp:match("[^.]+$"), name)
-    end)
-    liveUpHooked = ok
+    if not live(FindFirstOf("BP_GarageInstallation_Spawner_C")) then return end
+    local SP_PATH = "/Game/Gameplay/CarGarage/BP_GarageInstallation_Spawner.BP_GarageInstallation_Spawner_C"
+    if not liveUpHooked then
+        liveUpHooked = pcall(RegisterHook, SP_PATH .. ":InstallSpecificUpgrade", function(self, cls, suppress)
+            if not M.enabled or suppressLiveBroadcast or safety.guest() or not safety.active() then return end
+            if #net.guests() == 0 or os.clock() - mapLoadedAt < 4 then return end
+            local okS, sup = pcall(function() return suppress:get() end)
+            if okS and sup == true then return end -- load/debug restore, not a live build
+            local s, c = self:get(), cls:get()
+            if not (live(s) and live(c)) then return end
+            local name = s:GetFName():ToString()
+            local cp = c:GetFullName():gsub("^%S+ ", "")
+            M.broadcastLive(name, cp, nil)
+            log("PT|garage live upgrade pushed %s on %s", cp:match("[^.]+$"), name)
+        end)
+    end
+    -- Upgrade Kits (BP_BaseGarageUpgrade_ToolManifestation) install via BP_StatusEffectManager:AddItemStatusEffect,
+    -- which fires "On Status Effect Added to Some Item" on the spawner (NOT InstallSpecificUpgrade!). Hook it for 0 ms live VFX!
+    if not liveSeHooked then
+        liveSeHooked = pcall(RegisterHook, SP_PATH .. ":On Status Effect Added to Some Item", function(self, instP, seP)
+            if not M.enabled or suppressLiveBroadcast or safety.guest() or not safety.active() then return end
+            if #net.guests() == 0 or os.clock() - mapLoadedAt < 4 then return end
+            local s, inst, se = self:get(), instP and instP:get(), seP and seP:get()
+            if not (live(s) and live(inst) and live(se) and s.StationActive) then return end
+            local okA, upActor = pcall(function() local o = {}; s:GetUpgradeActor(o); return o["Upgrade Actor"] end)
+            if not (okA and live(upActor) and live(upActor.Instance)) then return end
+            if upActor.Instance:GetAddress() ~= inst:GetAddress() then return end
+            local cls = se:GetClass()
+            if not live(cls) then return end
+            local cp = cls:GetFullName():gsub("^%S+ ", "")
+            if not cp:find("UP_Garage_", 1, true) then return end
+            local name = s:GetFName():ToString()
+            M.broadcastLive(name, cp, nil)
+            log("PT|garage live kit upgrade pushed %s on %s (0 ms)", cp:match("[^.]+$"), name)
+        end)
+    end
 end
 function M.setSuppressLive(v) suppressLiveBroadcast = v == true end
 
@@ -450,7 +489,7 @@ net.on("g.garage.live", function(_, data)
         local okH, have = pcall(installed, target, im, sm)
         for _, h in ipairs(okH and have or {}) do if h == cp then return end end
         local cls = StaticFindObject(cp)
-        if not (cls and cls:IsValid()) then cls = LoadAsset(cp) end
+        if not (cls and cls:IsValid()) then pcall(LoadAsset, cp); cls = StaticFindObject(cp) end
         if not (cls and cls:IsValid()) then return end
         M.applying = true
         pcall(target.InstallSpecificUpgrade, target, cls, false) -- SuppressBuildVFX = false -> plays full build scaffold + VFX + SFX!
@@ -463,50 +502,7 @@ net.on("g.garage.live", function(_, data)
     end)
 end)
 
--- Route Planner wall map (BP_RunPlanner_MapTable_2_C): when either Host or Guest activates the map board,
--- activate it on both sides so the screen rolls down and the projector lights up for everyone!
-local mapActivated, mapSentAt = false, 0
-RegisterLoadMapPreHook(function() mapActivated, mapSentAt = false, 0 end)
-local function activateMapBoard()
-    for _, m in ipairs(FindAllOf("BP_RunPlanner_MapTable_2_C") or {}) do
-        if live(m) and not m:GetFullName():find("/Engine/Transient", 1, true) then
-            if not m.HasBeenActivated then
-                pcall(function() m:Activate() end)
-                log("PT|garage activated Route Planner map board from peer")
-            end
-        end
-    end
-end
-local function syncMapBoard()
-    local isGuest = safety.guest()
-    for _, m in ipairs(FindAllOf("BP_RunPlanner_MapTable_2_C") or {}) do
-        if live(m) and not m:GetFullName():find("/Engine/Transient", 1, true) then
-            local active = (m.HasBeenActivated == true) or (m.interacting == true)
-            if active and not mapActivated then
-                mapActivated = true
-                mapSentAt = os.clock()
-                if isGuest then net.toHost("g.garage.map", "1") else net.toGuests("g.garage.map", "1") end
-                log("PT|garage broadcast Route Planner map activated")
-            elseif mapActivated and not m.HasBeenActivated then
-                pcall(function() m:Activate() end)
-            elseif not isGuest and mapActivated and os.clock() - mapSentAt > 6 then
-                mapSentAt = os.clock()
-                net.toGuests("g.garage.map", "1")
-            end
-            break
-        end
-    end
-end
-net.on("g.garage.map", function(pc, data)
-    if not M.enabled or data ~= "1" then return end
-    mapActivated = true
-    pcall(activateMapBoard)
-    if not safety.guest() then
-        for _, g in ipairs(net.guests()) do
-            if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.garage.map", "1") end
-        end
-    end
-end)
+-- Route Planner wall map (BP_RunPlanner_MapTable_2_C) is now owned by world/routemap.lua (without stealing camera via Activate()!).
 
 -- The guest presses the back-door button: its own press plays the button animation locally and sends g.garage.btn
 -- to the host, which presses its button and streams exact switch + 30 Hz door position back to all guests.
@@ -558,11 +554,115 @@ end)
 
 -- Battery charger lever + charge state + sparks are now owned by stations_fx.lua (full state + visual sync).
 
+-- Z.E.T.I. / В.Э.Н.З. (BP_Garage_RouteTuner_C): NOT a BP_GarageInstallation_Spawner!
+-- Installing the tuner part sets WB.Missions.Expeditions.TunerPartInstalled, swaps SM_RouteTuner_02 -> SM_RouteTuner_Installed,
+-- plays BootUpSequence() (sparks, lights, screen, SFX), and enables GSS_ZETI_Enabled. Synced both ways (Host <-> Guest)!
+local zetiHooked, zetiReplaying, zetiHostInstalled, zetiHostSentAt = false, false, nil, 0
+RegisterLoadMapPreHook(function() zetiHostInstalled, zetiHostSentAt = nil, 0 end)
+local function findRouteTuner()
+    for _, rt in ipairs(FindAllOf("BP_Garage_RouteTuner_C") or {}) do
+        if live(rt) and not rt:GetFullName():find("/Engine/Transient", 1, true) then return rt end
+    end
+end
+local function applyRouteTunerInstalled(installedState, playBootFx)
+    local rt = findRouteTuner()
+    if not live(rt) then return end
+    local okCur, cur = pcall(function() return rt:IsTunerInstalled() == true end)
+    local pm = FindFirstOf("BP_ProgressionManager_C")
+    if live(pm) and live(pm.GlobalWhiteboard) then
+        pcall(function()
+            if installedState then
+                pm.GlobalWhiteboard:SetTagBool({ TagName = FName("WB.Missions.Expeditions.TunerPartInstalled") }, true)
+            else
+                pm.GlobalWhiteboard:ClearTag({ TagName = FName("WB.Missions.Expeditions.TunerPartInstalled") })
+            end
+        end)
+    end
+    zetiReplaying = true
+    pcall(function()
+        if installedState then
+            if live(rt.SM_RouteTuner_02) then rt.SM_RouteTuner_02:SetVisibility(false, false) end
+            if live(rt.SM_RouteTuner_Installed) then rt.SM_RouteTuner_Installed:SetVisibility(true, false) end
+            if playBootFx and not (okCur and cur) then
+                pcall(rt.BootUpSequence, rt)
+            else
+                pcall(rt["Set Visuals State"], rt, true)
+            end
+            pcall(rt.SetupHighlight, rt)
+        else
+            if live(rt.SM_RouteTuner_02) then rt.SM_RouteTuner_02:SetVisibility(true, false) end
+            if live(rt.SM_RouteTuner_Installed) then rt.SM_RouteTuner_Installed:SetVisibility(false, false) end
+            pcall(rt["Set Visuals State"], rt, false)
+            pcall(rt.SetupHighlight, rt)
+        end
+    end)
+    zetiReplaying = false
+end
+local function hookRouteTuner()
+    if zetiHooked or not findRouteTuner() then return end
+    local ok = pcall(RegisterHook, "/Game/Gameplay/CarGarage/Stations/RouteTuner/BP_Garage_RouteTuner.BP_Garage_RouteTuner_C:InstallPart", function()
+        if not M.enabled or zetiReplaying or not safety.active() then return end
+        if safety.guest() then
+            net.toHost("g.garage.zeti", "install")
+            log("PT|garage guest sent Z.E.T.I. InstallPart")
+        elseif common.netMode() == "listen" and #net.guests() > 0 then
+            zetiHostInstalled = true
+            zetiHostSentAt = os.clock()
+            net.toGuests("g.garage.zeti", "install")
+            log("PT|garage host broadcast Z.E.T.I. InstallPart")
+        end
+    end)
+    zetiHooked = ok
+end
+local function syncRouteTuner()
+    if safety.guest() or #net.guests() == 0 then return end
+    local rt = findRouteTuner()
+    if not live(rt) then return end
+    local ok, inst = pcall(function() return rt:IsTunerInstalled() == true end)
+    if not ok then return end
+    local now = os.clock()
+    if zetiHostInstalled ~= inst or now - zetiHostSentAt > 6 then
+        local firstFlip = (zetiHostInstalled == false and inst == true)
+        zetiHostInstalled = inst
+        zetiHostSentAt = now
+        net.toGuests("g.garage.zeti", firstFlip and "install" or (inst and "1" or "0"))
+    end
+end
+net.on("g.garage.zeti", function(pc, data)
+    if not M.enabled or not safety.active() then return end
+    if safety.guest() then
+        if data == "install" then
+            applyRouteTunerInstalled(true, true)
+            log("PT|garage guest installed Z.E.T.I. with BootUpSequence")
+        elseif data == "1" or data == "0" then
+            local wantInst = (data == "1")
+            local rt = findRouteTuner()
+            if live(rt) then
+                local okCur, cur = pcall(function() return rt:IsTunerInstalled() == true end)
+                local visMismatch = live(rt.SM_RouteTuner_Installed) and ((rt.SM_RouteTuner_Installed:IsVisible() == true) ~= wantInst)
+                if (not okCur) or cur ~= wantInst or visMismatch then
+                    applyRouteTunerInstalled(wantInst, false)
+                    log("PT|garage guest reconciled Z.E.T.I. installed=%s", tostring(wantInst))
+                end
+            end
+        end
+    elseif common.netMode() == "listen" and data == "install" then
+        applyRouteTunerInstalled(true, true)
+        zetiHostInstalled = true
+        zetiHostSentAt = os.clock()
+        for _, g in ipairs(net.guests()) do
+            if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.garage.zeti", "install") end
+        end
+        log("PT|garage host installed Z.E.T.I. from guest with BootUpSequence")
+    end
+end)
+
 LoopInGameThreadWithDelay(500, function()
     if not M.enabled or not netted() then last, want = nil, nil return end
     try("hook", hookButton)
     try("uphook", hookHostUpgrade)
-    try("mapboard", syncMapBoard)
+    try("zetihook", hookRouteTuner)
+    try("zeti", syncRouteTuner)
     if safety.guest() then try("guest", guestTick) elseif safety.active() then try("host", hostTick) end
 end)
 

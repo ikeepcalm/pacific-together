@@ -585,10 +585,11 @@ local ANCHOR_VFX = {
     [1] = "/Game/VFX/Gameplay/Items/Resources/Anchor/NS_Anchor_Ambient_Unstable.NS_Anchor_Ambient_Unstable",
     [2] = "/Game/VFX/Gameplay/Items/Resources/Anchor/NS_Anchor_Ambient_Corrupt.NS_Anchor_Ambient_Corrupt",
 }
+-- Exact LinearColor values from BP_HandManifestation_Anchor:SetupAnchorLight bytecode!
 local ANCHOR_LIGHT = {
-    [0] = { R = 1.0, G = 0.56, B = 0.10, A = 1.0 },
-    [1] = { R = 1.0, G = 0.14, B = 0.06, A = 1.0 },
-    [2] = { R = 0.85, G = 0.14, B = 1.0, A = 1.0 },
+    [0] = { R = 0.298, G = 0.0941, B = 0.0,    A = 1.0 }, -- Stable (warm amber/gold)
+    [1] = { R = 0.298, G = 0.0,    B = 0.0,    A = 1.0 }, -- Unstable (crimson red)
+    [2] = { R = 0.298, G = 0.0,    B = 0.1199, A = 1.0 }, -- Corrupted (violet/magenta)
 }
 
 local function anchorInfo(arch)
@@ -632,9 +633,11 @@ local function styleAnchorMirror(char, m, atype, asize)
             pcall(function()
                 local lc = la.LightComponent
                 lc:SetMobility(2)
+                lc.bUseInverseSquaredFalloff = false
+                lc.LightFalloffExponent = 2.0
                 lc:SetLightColor(ANCHOR_LIGHT[atype] or ANCHOR_LIGHT[0], true)
-                lc:SetIntensity(asize == 2 and 4500 or (asize == 1 and 3200 or 2200))
-                lc:SetAttenuationRadius(asize == 2 and 600 or (asize == 1 and 480 or 380))
+                lc:SetIntensity(asize == 2 and 45.0 or (asize == 1 and 35.0 or 25.0))
+                lc:SetAttenuationRadius(asize == 2 and 700.0 or (asize == 1 and 600.0 or 400.0))
             end)
             m.light = la
             m.anchorLight = true

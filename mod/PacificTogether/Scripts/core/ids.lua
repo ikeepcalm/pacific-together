@@ -60,6 +60,131 @@ local function bfl()
 end
 local function lib() return StaticFindObject("/Script/PenDriverInventory.Default__InventoryBlueprintLibrary") end
 
+-- Upgrade Kits (IP_ItemUpgrade / IP_CarEquipmentUpgradeSlot) & Printed Blueprints (IP_Blueprint):
+-- Track UpgradeNode / RecipeNode per ItemInstance so Upgrade Kits picked up/dropped/stored by Guest NEVER lose their node!
+local upgradeNodeByInst, recipeNodeByInst = {}, {}
+local lastBpScanAt, upgradeHooksDone = -99, false
+local toolManCdo
+RegisterLoadMapPreHook(function()
+    upgradeNodeByInst, recipeNodeByInst, lastBpScanAt, toolManCdo = {}, {}, -99, nil
+end)
+
+local function ensureNodeHooks()
+    if upgradeHooksDone then return end
+    local b = bfl()
+    if not (b and b:IsValid()) then return end
+    local BFL_PATH = "/Game/Gameplay/Inventory/BFL_ItemPropertyUtilityFns.BFL_ItemPropertyUtilityFns_C"
+    local ok1 = pcall(RegisterHook, BFL_PATH .. ":CreateUpgradeItem",
+        function() end,
+        function(_, nodeP, _, _, outP)
+            pcall(function()
+                local n = nodeP and nodeP:get()
+                local it = outP and outP:get()
+                if M.alive(n) and M.alive(it) then
+                    upgradeNodeByInst[it:GetAddress()] = n:GetFullName():match("^%S+ (.+)$")
+                end
+            end)
+        end)
+    local ok2 = pcall(RegisterHook, BFL_PATH .. ":CreateBlueprintItem",
+        function() end,
+        function(_, nodeP, _, _, outP)
+            pcall(function()
+                local n = nodeP and nodeP:get()
+                local it = outP and outP:get()
+                if M.alive(n) and M.alive(it) then
+                    recipeNodeByInst[it:GetAddress()] = n:GetFullName():match("^%S+ (.+)$")
+                end
+            end)
+        end)
+    if ok1 or ok2 then upgradeHooksDone = true end
+end
+
+local function scanPurchasedNodesForItems()
+    local now = os.clock()
+    if now - lastBpScanAt < 2.0 then return end
+    lastBpScanAt = now
+    local im = FindFirstOf("BP_InventoryManager_C")
+    local g = M.alive(im) and im.UnlockState
+    if not M.alive(g) then return end
+    local bench = FindFirstOf("BP_Garage_InventingBench_C")
+    local b = bfl()
+    local w = UEHelpers.GetWorld()
+    pcall(function()
+        g.PurchasedNodes:ForEach(function(np)
+            local n = np:get()
+            if not M.alive(n) then return end
+            local full = n:GetFullName():match("^%S+ (.+)$")
+            if not full then return end
+            if M.alive(bench) then
+                local out = {}
+                if pcall(bench.FindItemsWithNode, bench, n, out) and out.Items then
+                    for i = 1, #out.Items do
+                        local it = out.Items[i]
+                        if it and it.get then it = it:get() end
+                        if M.alive(it) then
+                            if full:find("UPN_", 1, true) then
+                                upgradeNodeByInst[it:GetAddress()] = full
+                            else
+                                recipeNodeByInst[it:GetAddress()] = full
+                            end
+                        end
+                    end
+                end
+            end
+            if M.alive(b) and M.alive(w) and not full:find("UPN_", 1, true) then
+                local out = {}
+                if pcall(function() b["Find Blueprint Item"](b, n, w, out) end) then
+                    local it = out["Found Instance"]
+                    if M.alive(it) then recipeNodeByInst[it:GetAddress()] = full end
+                end
+            end
+        end)
+    end)
+end
+
+local function readUpgradeNode(it)
+    ensureNodeHooks()
+    if not M.alive(it) then return nil end
+    local addr = it:GetAddress()
+    local cached = upgradeNodeByInst[addr]
+    if cached then return cached end
+    -- Fast 0.01 ms read via BP_BaseGarageUpgrade_ToolManifestation_C:GetUpgrade (pure 4-line BP getter)
+    local found
+    pcall(function()
+        if not (toolManCdo and toolManCdo:IsValid()) then
+            toolManCdo = StaticFindObject("/Game/Gameplay/CarGarage/Upgrades/BP_BaseGarageUpgrade_ToolManifestation.Default__BP_BaseGarageUpgrade_ToolManifestation_C")
+            if not (toolManCdo and toolManCdo:IsValid()) then
+                pcall(LoadAsset, "/Game/Gameplay/CarGarage/Upgrades/BP_BaseGarageUpgrade_ToolManifestation.BP_BaseGarageUpgrade_ToolManifestation_C")
+                toolManCdo = StaticFindObject("/Game/Gameplay/CarGarage/Upgrades/BP_BaseGarageUpgrade_ToolManifestation.Default__BP_BaseGarageUpgrade_ToolManifestation_C")
+            end
+        end
+        if toolManCdo and toolManCdo:IsValid() then
+            local prev = toolManCdo.Instance
+            toolManCdo.Instance = it
+            local outA, outN = {}, {}
+            toolManCdo:GetUpgrade(outA, outN)
+            toolManCdo.Instance = prev
+            local n = outN.UpgradeNode
+            if M.alive(n) then found = n:GetFullName():match("^%S+ (.+)$") end
+        end
+    end)
+    if found then
+        upgradeNodeByInst[addr] = found
+        return found
+    end
+    scanPurchasedNodesForItems()
+    return upgradeNodeByInst[addr]
+end
+
+local function readRecipeNode(it)
+    ensureNodeHooks()
+    if not M.alive(it) then return nil end
+    local addr = it:GetAddress()
+    if recipeNodeByInst[addr] then return recipeNodeByInst[addr] end
+    scanPurchasedNodesForItems()
+    return recipeNodeByInst[addr]
+end
+
 -- "path:d12:f7.5" for one item
 local function spec(it, p)
     local t, w, b = assets(it.Archetype, p), UEHelpers.GetWorld(), bfl()
@@ -73,6 +198,14 @@ local function spec(it, p)
     if t.IP_Tintable then s=s..require("itemtint").spec(it) end
     if t.IP_ToggleableLight then s=s..require("itemlight").spec(it) end
     if t.IP_AltMeshes then s=s..require("itemmesh").spec(it) end
+    if t.IP_ItemUpgrade or t.IP_CarEquipmentUpgradeSlot then
+        local u = readUpgradeNode(it)
+        if u and u:find("^/Game/") then s = s .. ":u" .. (u:gsub(":", "~")) end
+    end
+    if t.IP_Blueprint then
+        local r = readRecipeNode(it)
+        if r and r:find("^/Game/") then s = s .. ":r" .. (r:gsub(":", "~")) end
+    end
     return s
 end
 
@@ -87,6 +220,55 @@ local function setProps(it, p, s)
     if t.IP_Tintable then require("itemtint").set(it,s) end
     if t.IP_ToggleableLight then require("itemlight").set(it,s) end
     if t.IP_AltMeshes then require("itemmesh").set(it,s) end
+end
+
+local function poolKey(k)
+    local p = k:match("^[^:]+")
+    local tag = k:match(":u[^:]+") or k:match(":r[^:]+") or ""
+    return p .. tag
+end
+
+-- Create an ItemInstance from archetype path + full spec (properly preserving UpgradeNode / RecipeNode!)
+function M.createInstance(p, s, world)
+    ensureNodeHooks()
+    world = world or UEHelpers.GetWorld()
+    local uEnc = s and s:match(":u([^:]+)")
+    if uEnc and uEnc:find("^/Game/") then
+        local uPath = uEnc:gsub("~", ":")
+        local node = M.asset(uPath)
+        local b = bfl()
+        if M.alive(node) and M.alive(b) and M.alive(world) then
+            local out = {}
+            local ok = pcall(function() b:CreateUpgradeItem(node, 2, world, out) end)
+            local inst = ok and out["Upgrade Item"]
+            if M.alive(inst) then
+                upgradeNodeByInst[inst:GetAddress()] = uPath
+                setProps(inst, p, s)
+                return inst
+            end
+        end
+    end
+    local rEnc = s and s:match(":r([^:]+)")
+    if rEnc and rEnc:find("^/Game/") then
+        local rPath = rEnc:gsub("~", ":")
+        local node = M.asset(rPath)
+        local b = bfl()
+        if M.alive(node) and M.alive(b) and M.alive(world) then
+            local out = {}
+            local ok = pcall(function() b:CreateBlueprintItem(node, 2, world, out) end)
+            local inst = ok and out["Blueprint Item"]
+            if M.alive(inst) then
+                recipeNodeByInst[inst:GetAddress()] = rPath
+                setProps(inst, p, s)
+                return inst
+            end
+        end
+    end
+    local a = archetype(p)
+    if not (a and M.alive(world)) then return nil end
+    local inst = lib():CreateItemInstance(world, a, 0)
+    if M.alive(inst) and s then setProps(inst, p, s) end
+    return M.alive(inst) and inst or nil
 end
 
 -- spec string -> list of item instances
@@ -138,9 +320,9 @@ function M.apply(container, want, steps)
     end
     local create = {}
     for _, k in ipairs(missing) do
-        local p = k:match("^[^:]+")
+        local p, pk = k:match("^[^:]+"), poolKey(k)
         local reuse
-        for i, e in ipairs(extra) do if e.k:match("^[^:]+") == p then reuse = i; break end end
+        for i, e in ipairs(extra) do if poolKey(e.k) == pk then reuse = i; break end end
         if reuse then
             setProps(extra[reuse].inst, p, k)
             table.remove(extra, reuse)
@@ -153,11 +335,8 @@ function M.apply(container, want, steps)
     for _, k in ipairs(create) do
         step(steps, function()
             local p = k:match("^[^:]+")
-            local a = archetype(p)
-            if a then
-                local inst = lib():CreateItemInstance(UEHelpers.GetWorld(), a, 0)
-                if container:AddItem(inst, true) then setProps(inst, p, k) end
-            end
+            local inst = M.createInstance(p, k, UEHelpers.GetWorld())
+            if inst then container:AddItem(inst, true) end
         end)
     end
 end
@@ -202,11 +381,11 @@ local function applyNamed(c,body)
         local items={};slot:GetItems(items)
         for _,w in ipairs(items)do c:RemoveItem(w:get())end
         for spec,n in entry:gmatch('([^*+]+)%*(%d+)')do
-            local p=spec:match('^[^:]+');local a=archetype(p)
-            if a then for _=1,math.min(tonumber(n),256)do
-                local inst=lib():CreateItemInstance(UEHelpers.GetWorld(),a,0)
-                setProps(inst,p,spec);c:AddItem(FName(name),inst,false)
-            end end
+            local p=spec:match('^[^:]+')
+            for _=1,math.min(tonumber(n),256)do
+                local inst=M.createInstance(p,spec,UEHelpers.GetWorld())
+                if inst then c:AddItem(FName(name),inst,false) end
+            end
         end
     end)
 end
@@ -283,14 +462,14 @@ function M.applyLayout(container, body, steps)
         end
         -- Per-item removal delivers the inventory's slot notifications; unchanged slots stay alive.
         for _,inst in ipairs(remove)do
-            local p=path(inst.Archetype);pool[p]=pool[p]or{};pool[p][#pool[p]+1]=inst
+            local pk=poolKey(spec(inst,path(inst.Archetype)));pool[pk]=pool[pk]or{};pool[pk][#pool[pk]+1]=inst
             container:RemoveItem(inst)
         end
     end)
     for x, y, r, entry in body:sub(2):gmatch("(%d+)%.(%d+)%.(%d)=([^,]+)") do
         local stack = {} -- the slot this stack's first item made; the rest go on top
         for k, c in entry:gmatch("([^+*]+)%*(%d+)") do
-            local p = k:match("^[^:]+")
+            local p, pk = k:match("^[^:]+"), poolKey(k)
             for _ = 1, tonumber(c) do
                 step(steps, function()
                     -- the steps run over many frames: the container or its layout can be gone or replaced meanwhile (the host's
@@ -298,13 +477,13 @@ function M.applyLayout(container, body, steps)
                     if not (container:IsValid() and container.Layout:IsValid()) then return end
                     if keep[x.."."..y.."."..r] then return end
                     local L = container.Layout
-                    local inst = pool[p] and table.remove(pool[p])
-                    if not inst then
-                        local a = archetype(p)
-                        inst = a and lib():CreateItemInstance(UEHelpers.GetWorld(), a, 0)
+                    local inst = pool[pk] and table.remove(pool[pk])
+                    if inst then
+                        setProps(inst, p, k)
+                    else
+                        inst = M.createInstance(p, k, UEHelpers.GetWorld())
                     end
                     if not inst then return end
-                    setProps(inst, p, k)
                     local placed = false
                     if stack.slot and stack.slot:IsValid() then placed = stack.slot:AddItem(inst) end
                     if not placed then

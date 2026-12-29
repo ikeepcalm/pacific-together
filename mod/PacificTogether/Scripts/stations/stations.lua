@@ -131,13 +131,11 @@ end)
 net.on("g.st.shredback", function(_, data)
     if not guest() then return end
     local im = FindFirstOf("BP_InventoryManager_C")
-    local lib = StaticFindObject("/Script/PenDriverInventory.Default__InventoryBlueprintLibrary")
-    if not (valid(im) and valid(lib)) then return end
+    if not valid(im) then return end
     for spec in data:gmatch("[^\n]+") do
-        local a = ids.archetype(spec:match("^[^:]+"))
-        if a then
-            local inst = lib:CreateItemInstance(UEHelpers.GetWorld(), a, 0)
-            ids.setProps(inst, spec)
+        local p = spec:match("^[^:]+")
+        local inst = p and ids.createInstance(p, spec, UEHelpers.GetWorld())
+        if valid(inst) then
             local ok = im.Inventory_Player:AddItem(inst, true)
             log("PT|st shred item returned to the backpack: %s", tostring(ok))
         end
@@ -246,6 +244,24 @@ local function upHook(self, cls)
     if garage.hostHas(self:get():GetFName():ToString(), path) ~= false then return end
     log("PT|st up intent %s on %s", path:match("[^.]+$"), self:get():GetFName():ToString())
     net.toHost("g.st.up", self:get():GetFName():ToString() .. "\t" .. path)
+end
+
+-- Upgrade Kits install via BP_StatusEffectManager:AddItemStatusEffect -> "On Status Effect Added to Some Item" (not InstallSpecificUpgrade!)
+local function upSeHook(self, instP, seP)
+    if not guest() or garage.applying then return end
+    local s, inst, se = self:get(), instP and instP:get(), seP and seP:get()
+    if not (valid(s) and valid(inst) and valid(se) and s.StationActive) then return end
+    local okA, upActor = pcall(function() local o = {}; s:GetUpgradeActor(o); return o["Upgrade Actor"] end)
+    if not (okA and valid(upActor) and valid(upActor.Instance)) then return end
+    if upActor.Instance:GetAddress() ~= inst:GetAddress() then return end
+    local cls = se:GetClass()
+    if not valid(cls) then return end
+    local path = fullpath(cls)
+    if not path:find("UP_Garage_", 1, true) then return end
+    local name = s:GetFName():ToString()
+    if garage.hostHas(name, path) ~= false then return end
+    log("PT|st up kit intent %s on %s (0 ms)", path:match("[^.]+$"), name)
+    net.toHost("g.st.up", name .. "\t" .. path)
 end
 
 
@@ -485,6 +501,7 @@ local HOOKS = {
     { "/Script/PenDriverInventory.InventoryRecipe:ExecuteRecipe", execPre },
     { "/Game/Systems/Managers/BP_StatusEffectManager.BP_StatusEffectManager_C:CureCarQuirk", nil, cureHook },
     { "/Game/Gameplay/CarGarage/BP_GarageInstallation_Spawner.BP_GarageInstallation_Spawner_C:InstallSpecificUpgrade", nil, upHook },
+    { "/Game/Gameplay/CarGarage/BP_GarageInstallation_Spawner.BP_GarageInstallation_Spawner_C:On Status Effect Added to Some Item", nil, upSeHook },
     { "/Game/Systems/Managers/BP_StatusEffectManager.BP_StatusEffectManager_C:IncrementHintsBought", nil, hintHook },
 }
 -- Replay the cabinet timeline only. The local interaction already owns treatment.

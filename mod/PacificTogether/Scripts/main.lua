@@ -11,7 +11,7 @@ local common = require("common")
 local log = common.log
 
 -- One file per feature, so parallel work does not collide; each module sets itself up when required.
-local FEATURES = { "blocklist", "foliage", "overlay", "steam", "session", "safety", "nametag", "health", "world", "world_lights", "difficulty", "anomalies", "anomalies2", "car", "car_sync", "doors", "containers", "carteleport", "quirks", "loot", "storage", "backpack", "guestact", "story", "progression", "garage", "junkheap", "desync", "guestparts", "carfeel", "radio", "guestswap", "anomalies3", "anomhit", "anomtail", "anommove", "smhost", "anomrest", "anomvis", "anomv3", "mapmark", "ping", "upgrades", "stations", "stations_fx", "hands", "survivor", "gestures", "visual", "guestui", "radiation", "wheelflat", "pause", "transition", "cutscene", "ambient", "rescue", "coopmenu", "heal", "perf" }
+local FEATURES = { "blocklist", "foliage", "overlay", "steam", "session", "safety", "nametag", "health", "world", "world_lights", "difficulty", "anomalies", "anomalies2", "car", "car_sync", "doors", "containers", "carteleport", "quirks", "loot", "storage", "backpack", "guestact", "story", "progression", "routemap", "garage", "junkheap", "desync", "guestparts", "carfeel", "radio", "guestswap", "anomalies3", "anomhit", "anomtail", "anommove", "smhost", "anomrest", "anomvis", "anomv3", "mapmark", "ping", "upgrades", "stations", "stations_fx", "hands", "survivor", "gestures", "visual", "guestui", "radiation", "wheelflat", "pause", "transition", "cutscene", "ambient", "rescue", "coopmenu", "heal", "perf" }
 
 -- Status lines are for the test runner only; players never set PT_STATUS, so the mod stays silent in single player.
 local STATUS_MS = tonumber(os.getenv("PT_STATUS") or "")

@@ -182,16 +182,14 @@ end
 local function returnSpecToBackpack(spec, count)
     if count <= 0 then return 0 end
     local bp = playerBackpack()
-    local lib = StaticFindObject("/Script/PenDriverInventory.Default__InventoryBlueprintLibrary")
-    local arch = ids.archetype(spec:match("^[^:]+"))
-    if not (alive(lib) and alive(arch)) then return 0 end
+    local archPath = spec:match("^[^:]+")
+    if not archPath then return 0 end
     local world = UEHelpers.GetWorld()
     local returned = 0
     for _ = 1, math.min(count, 256) do
         pcall(function()
-            local inst = lib:CreateItemInstance(world, arch, 0)
+            local inst = ids.createInstance(archPath, spec, world)
             if alive(inst) then
-                ids.setProps(inst, spec)
                 local ok = alive(bp) and bp:AddItem(inst, true)
                 if ok then
                     returned = returned + 1
@@ -202,7 +200,7 @@ local function returnSpecToBackpack(spec, count)
                     if alive(pawn) and ids.system() then
                         local l = pawn:K2_GetActorLocation()
                         local xf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = l.X, Y = l.Y, Z = l.Z + 40 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
-                        ids.system():SpawnItemActor(world, xf, arch, 0, 0)
+                        ids.system():SpawnItemInstanceActor(world, xf, inst, 0)
                         returned = returned + 1
                     end
                 end

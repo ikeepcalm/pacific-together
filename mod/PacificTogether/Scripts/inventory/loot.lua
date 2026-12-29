@@ -410,12 +410,14 @@ validItemSpec=function(spec, path)
     while rest ~= "" do
         local field, tail = rest:match("^:([^:]+)(.*)$")
         if not field then return false end
-        local key, raw = field:match("^([dfbhpctlm])(.*)$")
+        local key, raw = field:match("^([dfbhpctlmur])(.*)$")
         if not key or seen[key] then return false end
         if key=="p" or key=="c" then
             if raw~="-" and (#raw>1024 or raw:find("..",1,true) or raw:find("/Engine/",1,true) or not raw:match("^/[%w_-]+/[%w_/%.-]+$")) then return false end
         elseif key=="m" then
             if #raw>512 or raw:find("..",1,true) or raw:find("/Engine/",1,true) or not raw:match("^/[%w_-]+/[%w_/%.-]+$") then return false end
+        elseif key=="u" or key=="r" then
+            if #raw>512 or raw:find("..",1,true) or raw:find("/Engine/",1,true) or not raw:match("^/[%w_-]+/[%w_/%.-~]+$") then return false end
         elseif key=="t" or key=="l" then if raw~="0" and raw~="1" then return false end
         else
             if not raw:match("^[%d%.%+%-eE]+$") then return false end
@@ -671,11 +673,24 @@ local function spawnPart(class, x, y, z, yaw, state)
     return alive(a) and a or nil
 end
 
-local function spawnItem(arch, x, y, z, yaw)
+local function spawnItem(arch, x, y, z, yaw, state)
+    local world = UEHelpers.GetWorld()
+    if state and (state:find(":u", 1, true) or state:find(":r", 1, true)) and validItemSpec(state, arch) then
+        local inst = ids.createInstance(arch, state, world)
+        if alive(inst) then
+            v3.spawningOwn = true
+            local ok, w = pcall(function() return ids.system():SpawnItemInstanceActor(world, xform(x, y, z, yaw), inst, 0) end)
+            v3.spawningOwn = false
+            if ok and alive(w) then
+                claimed[w:GetFullName()] = common.lease(w)
+                return w
+            end
+        end
+    end
     local a = ids.archetype(arch)
     if not a then log("PT|loot no archetype %s", arch); return nil end
     v3.spawningOwn = true
-    local ok, w = pcall(function() return ids.system():SpawnItemActor(UEHelpers.GetWorld(), xform(x, y, z, yaw), a, 0, 0) end)
+    local ok, w = pcall(function() return ids.system():SpawnItemActor(world, xform(x, y, z, yaw), a, 0, 0) end)
     v3.spawningOwn = false
     if not ok then return nil end
     if alive(w) then claimed[w:GetFullName()] = common.lease(w) end
@@ -749,8 +764,16 @@ local function onAdd(id, what, x, y, z, yaw, state)
         made.spawned = made.spawned + 1
         if a then local e = register(id, kind, a); applyState(e, state); e.last = partKey(a); attachToBody(e); return end
     else
-        a = claim("BP_WorldItem_C", x, y, z, function(o) return alive(o.Instance) and ids.path(o.Instance.Archetype) == what end)
-            or spawnItem(what, x, y, z, yaw)
+        local wantNode = state and (state:match(":u[^:]+") or state:match(":r[^:]+"))
+        a = claim("BP_WorldItem_C", x, y, z, function(o)
+                if not (alive(o.Instance) and ids.path(o.Instance.Archetype) == what) then return false end
+                if wantNode then
+                    local okS, curS = pcall(ids.spec, o.Instance)
+                    if not okS or not curS or not curS:find(wantNode, 1, true) then return false end
+                end
+                return true
+            end)
+            or spawnItem(what, x, y, z, yaw, state)
     end
     if not a then log("PT|loot could not make %s %s", id, what); return end
     e = register(id, kind, a)
@@ -1307,7 +1330,7 @@ local function handle(l, guest, pc)
             local v = tonumber(f[i])
             if not v or v ~= v or math.abs(v) > (i <= 5 and 1e8 or 100000) then return end
         end
-        local w = spawnItem(f[2], tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]))
+        local w = spawnItem(f[2], tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), itemSpec)
         if w and itemSpec and alive(w.Instance) then
             ids.setProps(w.Instance, itemSpec)
             require("itemmesh").applyActor(w, itemSpec, w.Instance)

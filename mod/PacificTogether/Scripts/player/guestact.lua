@@ -140,6 +140,12 @@ net.on("g.act.gate", function(pc, data)
 end)
 
 local anchorAt = {} -- guest controller address -> os.clock() of its last deposit
+local arcReplaying = false
+local guestArcReplayUntil = 0
+local lastGuestAnchorSent = -99
+local guest, arcHost
+RegisterLoadMapPreHook(function() anchorAt, arcReplaying, guestArcReplayUntil, lastGuestAnchorSent = {}, false, 0, -99 end)
+
 net.on("g.act.anchor", function(pc, data)
     if not hostCar() then return end
     -- the item goes into the bank (permanent energy): only anchor items, one deposit per guest per 2 s
@@ -152,12 +158,14 @@ net.on("g.act.anchor", function(pc, data)
     local gob
     for _, o in ipairs(FindAllOf("BP_Carpart_Internal_Gobbler_C") or {}) do if valid(o) then gob = o break end end
     local arch = StaticFindObject(data)
+    if not valid(arch) then pcall(LoadAsset, data); arch = StaticFindObject(data) end
     if not (gob and valid(arch)) then log("PT|act anchor: no gobbler or archetype %s", data); return end
     local okInst, inst = pcall(function() return arch:CreateInstance(UEHelpers.GetWorldContextObject(), 0) end)
     if not (okInst and inst) then log("PT|act anchor: no instance of %s", data); return end
-    -- the game's own deposit: the anchor item goes into the ARC's anchor inventory (OnSlotItemAdded gobbles it: charge once), where the
-    -- post-run deposit banks it as garage energy. The charge call alone left no item to bank (0 energy after a run, 2026-11-15).
+    -- the game's own deposit: the anchor item goes into the ARC's anchor inventory (OnSlotItemAdded -> AnchorAdded immediately!),
+    -- where the post-run deposit banks it as garage energy. Suppress echo to the sending guest; relay visual FX to other guests!
     local banked = false
+    arcReplaying = true
     if os.getenv("PT_MUTATE") ~= "noanchorbank" then
         banked = pcall(function()
             local o = {}
@@ -165,9 +173,33 @@ net.on("g.act.anchor", function(pc, data)
             if not o.GobblerInventory:AddItem(inst, true) then error("full") end
         end)
     end
-    if not banked then gob:AddingAnchorCompleteLogic(inst) end
-    log("PT|act anchor %s banked=%s", data, tostring(banked))
+    if not banked then pcall(gob.AnchorAdded, gob, nil, inst) end
+    arcReplaying = false
+    for _, g in ipairs(net.guests()) do
+        if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.act.arcfx", data) end
+    end
+    common.defer(250, function() if hostCar() then pcall(arcHost) end end)
+    common.defer(3200, function() if hostCar() then pcall(arcHost) end end)
+    log("PT|act anchor %s banked=%s (0 ms)", data, tostring(banked))
     ov.post(ov.nameOf(pc) .. " deposited an anchor", "good")
+end)
+
+-- Guest replays the exact native ARC insertion animation (gears, glowing sphere dissolve, VFX, light, audio) when Host or another guest deposits!
+net.on("g.act.arcfx", function(_, data)
+    if not guest() then return end
+    if type(data) ~= "string" or not data:find("^/Game/Gameplay/Inventory/Items/Resources/Anchor/") then return end
+    local gob
+    for _, o in ipairs(FindAllOf("BP_Carpart_Internal_Gobbler_C") or {}) do if valid(o) then gob = o break end end
+    local arch = StaticFindObject(data)
+    if not valid(arch) then pcall(LoadAsset, data); arch = StaticFindObject(data) end
+    if not (valid(gob) and valid(arch)) then return end
+    local okInst, inst = pcall(function() return arch:CreateInstance(UEHelpers.GetWorldContextObject(), 0) end)
+    if not (okInst and valid(inst)) then return end
+    arcReplaying = true
+    guestArcReplayUntil = os.clock() + 5.0
+    pcall(gob.AnchorAdded, gob, nil, inst)
+    arcReplaying = false
+    log("PT|act guest replayed ARC anchor dissolve %s", data:match("[^.]+$") or data)
 end)
 
 -- ARC energy: the host's charge (Gobbler item properties) and the screen's "charged" flag are mirrored once a second, so the guest's
@@ -185,7 +217,7 @@ local function arcState()
     return screen, widget, has.HasItem and item.Item or nil
 end
 local lastArc, arcAt = nil, 0
-local function arcHost()
+arcHost = function()
     local screen, widget = arcState()
     if not screen then return end
     local c, m = {}, {}
@@ -212,7 +244,7 @@ end)
 
 -- guest: hooks on the game's effect points -------------------------------------------------------------------------------------
 
-local function guest() return common.netMode() == "client" and safety.active() end
+guest = function() return common.netMode() == "client" and safety.active() end
 
 -- UE4SS runs these hooks after the Blueprint function has returned, so out parameters hold the result. A heal or charge is
 -- first noted by the component's own function and sent only when the tool that does it confirms (the guest's own car systems
@@ -342,15 +374,38 @@ local function gateHook(self, portal)
     net.toHost("g.act.gate", name)
 end
 
+local function anchorArchPath(inst)
+    if not valid(inst) or not valid(inst.Archetype) then return nil end
+    local p = inst.Archetype:GetFullName():match("^%S+ ([^%.]+)")
+    if not p then return nil end
+    return p .. "." .. p:match("([^/]+)$")
+end
+
+-- Frame-0 ARC anchor insertion hook (BOTH Host and Guest!): eliminates the 3 s delay Guest -> Host and plays full animation Host -> Guest!
+local function anchorStartHook(self, _, inst)
+    if arcReplaying then return end
+    local p = anchorArchPath(inst:get())
+    if not p then return end
+    if guest() then
+        if os.clock() < guestArcReplayUntil then return end
+        lastGuestAnchorSent = os.clock()
+        log("PT|act anchor start intent (0 ms) %s", p)
+        net.toHost("g.act.anchor", p)
+    elseif hostCar() and #net.guests() > 0 then
+        log("PT|act host anchor start broadcast (0 ms) %s", p)
+        net.toGuests("g.act.arcfx", p)
+        common.defer(3200, function() if hostCar() then pcall(arcHost) end end)
+    end
+end
+
 local function anchorHook(self, inst)
-    if not guest() then return end
-    local i = inst:get()
-    if not valid(i) then return end
-    local path = i.Archetype:GetFullName():match("^%S+ ([^%.]+)")
-    if not path then return end
-    path = path .. "." .. path:match("([^/]+)$")
-    log("PT|act anchor intent %s", path)
-    net.toHost("g.act.anchor", path)
+    if not guest() or arcReplaying or os.clock() < guestArcReplayUntil then return end
+    if os.clock() - lastGuestAnchorSent < 6.0 then return end -- already sent on AnchorAdded (frame 0)
+    local p = anchorArchPath(inst:get())
+    if not p then return end
+    lastGuestAnchorSent = os.clock()
+    log("PT|act anchor fallback intent %s", p)
+    net.toHost("g.act.anchor", p)
 end
 
 -- story pickups (Q01 radio bits, scanned by grabbing): the guest's grab is an intent, the host's copy runs the game's own grab so its quest counts
@@ -384,6 +439,7 @@ local HOOKS = {
     { COMP .. "BP_HealthComponent.BP_HealthComponent_C:HealDamage", healNote },
     { COMP .. "BP_BatteryComponent.BP_BatteryComponent_C:ChargeBattery", chargeNote },
     { "/Game/Gameplay/Inventory/Items/Car/Internal/Gobbler/BP_Carpart_Internal_GobblerScreen.BP_Carpart_Internal_GobblerScreen_C:OnExitUseComplete", gateHook },
+    { "/Game/Gameplay/Inventory/Items/Car/Internal/Gobbler/BP_Carpart_Internal_Gobbler.BP_Carpart_Internal_Gobbler_C:AnchorAdded", anchorStartHook },
     { "/Game/Gameplay/Inventory/Items/Car/Internal/Gobbler/BP_Carpart_Internal_Gobbler.BP_Carpart_Internal_Gobbler_C:AddingAnchorCompleteLogic", anchorHook },
 }
 local done = {}
@@ -441,9 +497,13 @@ RegisterLoadMapPreHook(function() arcFocus=nil end)
 -- slow on purpose: every call here walks the object array, and the guest's camera in a moving car notices a hitch
 local beat = 0
 LoopInGameThreadWithDelay(1000, function()
-    if not guest() then noted = {}; return end
+    if not safety.active() then noted = {}; return end
     beat = beat + 1
-    try("gate", holdGate)
+    if guest() then
+        try("gate", holdGate)
+    else
+        noted = {}
+    end
     if beat % 2 == 0 then try("hook", hookAll) end
 end)
 

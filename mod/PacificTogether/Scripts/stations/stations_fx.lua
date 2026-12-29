@@ -48,6 +48,10 @@ local replaying = false
 local hooked = {}
 local lastChgSent, lastChgAt = "", 0
 local lastIncSent, lastIncAt = "", 0
+local lastBenchSent, lastBenchAt = "", 0
+local lastFaxSent, lastFaxAt = "", 0
+local guestBenchAnimUntil = 0
+local benchSfxCache = {}
 local guestIncGraceUntil = 0
 local activeNozzles = {} -- playerId -> { pump, handle, char, fueling }
 
@@ -55,6 +59,10 @@ RegisterLoadMapPreHook(function()
     actorCache = {}
     lastChgSent, lastChgAt = "", 0
     lastIncSent, lastIncAt = "", 0
+    lastBenchSent, lastBenchAt = "", 0
+    lastFaxSent, lastFaxAt = "", 0
+    guestBenchAnimUntil = 0
+    benchSfxCache = {}
     guestIncGraceUntil = 0
     guestThrowUntil = 0
     replayingShredThrow = false
@@ -664,6 +672,8 @@ local SIMPLE_SPECS = {
       fns = { "OpenInbox", "CloseInbox", "OpenOutbox", "CloseOutbox", "PlaySendOutboxSFX" } },
     { cls = "BP_GarageTransferTube_C", path = "/Game/Gameplay/CarGarage/Stations/GarageTransferTube/BP_GarageTransferTube.BP_GarageTransferTube_C",
       fns = { "DoorOpen", "DoorClose", "StartLaunching" } },
+    { cls = "BP_Garage_RouteTuner_C", path = "/Game/Gameplay/CarGarage/Stations/RouteTuner/BP_Garage_RouteTuner.BP_Garage_RouteTuner_C",
+      fns = { "OpenDoors", "CloseDoors", "RouteInsert", "RouteRemove" } },
 }
 local HOST_ONLY_STFX = {}
 for _, sp in ipairs(SIMPLE_SPECS) do if sp.hostOnly then HOST_ONLY_STFX[sp.cls] = true end end
@@ -687,6 +697,227 @@ net.on("g.stfx", function(pc, data)
             if not pc or g:GetAddress() ~= pc:GetAddress() then pcall(net.toGuest, g, "g.stfx", data) end
         end
     end
+end)
+
+-- ====================================================================================================================
+-- 6. FABRICATION STATION / INVENTING BENCH (BP_Garage_InventingBench_C)
+--    Full state sync (tube door open angle, crafted item inside tube, blueprint chute visibility, screen power) +
+--    live native print/open/close/smoke/Wwise FX!
+-- ====================================================================================================================
+
+local BENCH_PATH = "/Game/Gameplay/CarGarage/Stations/ResearchStation/BP_Garage_InventingBench.BP_Garage_InventingBench_C"
+local BENCH_SFX = {
+    pipes  = "/Game/Audio/SFX/Props/Interactables/InventingBench/pro_int_inventing_tube_large_pipes.pro_int_inventing_tube_large_pipes",
+    open   = "/Game/Audio/SFX/Props/Interactables/InventingBench/pro_int_inventing_tube_large_open.pro_int_inventing_tube_large_open",
+    close  = "/Game/Audio/SFX/Props/Interactables/InventingBench/pro_int_inventing_tube_large_close.pro_int_inventing_tube_large_close",
+    pstart = "/Game/Audio/SFX/Props/Interactables/InventingBench/pro_int_inventingBench_processing_start.pro_int_inventingBench_processing_start",
+    pstop  = "/Game/Audio/SFX/Props/Interactables/InventingBench/pro_int_inventingBench_processing_stop.pro_int_inventingBench_processing_stop",
+    rdrop  = "/Game/Audio/SFX/Props/Interactables/InventingBench/pro_int_inventingBench_recipeDrop.pro_int_inventingBench_recipeDrop",
+}
+
+local function loadBenchSfx(key)
+    local ev = benchSfxCache[key]
+    if live(ev) then return ev end
+    local p = BENCH_SFX[key]
+    if not p then return nil end
+    ev = StaticFindObject(p)
+    if not live(ev) then pcall(LoadAsset, p); ev = StaticFindObject(p) end
+    if live(ev) then benchSfxCache[key] = ev; return ev end
+    return nil
+end
+
+local function readBench(b)
+    local yaw, bpVis, scrOn = 0, false, false
+    pcall(function()
+        if live(b.SM_ResearchStation_Door) then
+            local r = b.SM_ResearchStation_Door.RelativeRotation
+            yaw = r and r.Yaw or 0
+        end
+        if live(b.CreatedActor) and math.abs(yaw) < 5 then
+            local amt = tonumber(b.DoorOpenAmount)
+            if amt and math.abs(amt) > 5 then yaw = amt end
+        end
+        if live(b.SM_Blueprint_Item) then bpVis = b.SM_Blueprint_Item:IsVisible() == true end
+        scrOn = live(b["Station Widget"])
+    end)
+    return yaw, bpVis, scrOn
+end
+
+local function hostSyncBench(force)
+    if common.netMode() ~= "listen" or #net.guests() == 0 then return end
+    local b = firstLive("BP_Garage_InventingBench_C")
+    if not live(b) then return end
+    local yaw, bpVis, scrOn = readBench(b)
+    local msg = string.format("%.1f|%d|%d", yaw, bpVis and 1 or 0, scrOn and 1 or 0)
+    local now = os.clock()
+    if force or msg ~= lastBenchSent or now - lastBenchAt >= 3.0 then
+        lastBenchSent, lastBenchAt = msg, now
+        net.toGuests("g.st.bench", msg)
+    end
+end
+
+net.on("g.st.bench", function(_, data)
+    if not safety.guest() or type(data) ~= "string" then return end
+    local yawS, bpS, scrS = data:match("^([%-%.%d]+)|([01])|([01])$")
+    local wantYaw = tonumber(yawS)
+    if not wantYaw then return end
+    local wantBp, wantScr = bpS == "1", scrS == "1"
+    local b = firstLive("BP_Garage_InventingBench_C")
+    if not live(b) then return end
+    local now = os.clock()
+    if now >= guestBenchAnimUntil then
+        pcall(function()
+            if live(b.SM_ResearchStation_Door) then
+                local r = b.SM_ResearchStation_Door.RelativeRotation
+                if r and math.abs((r.Yaw or 0) - wantYaw) > 1.0 then
+                    b.SM_ResearchStation_Door:K2_SetRelativeRotation({ Pitch = r.Pitch or 0, Yaw = wantYaw, Roll = r.Roll or 0 }, false, {}, false)
+                end
+            end
+            if live(b.SM_Blueprint_Item) and b.SM_Blueprint_Item:IsVisible() ~= wantBp then
+                b.SM_Blueprint_Item:SetVisibility(wantBp, false)
+            end
+        end)
+    end
+    -- Mirror Fabricator computer screen on/off only when Guest isn't personally using the screen
+    pcall(function()
+        if not live(b["Station Widget"]) and live(b.SM_ResearchStation_Computer) then
+            local mat = wantScr and b.ScreenMID or b.ScreenOffMID
+            if live(mat) then b.SM_ResearchStation_Computer:SetMaterial(2, mat) end
+        end
+    end)
+end)
+
+net.on("g.st.benchfx", function(_, data)
+    if not safety.guest() then return end
+    local b = firstLive("BP_Garage_InventingBench_C")
+    if not live(b) then return end
+    local ak = StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics")
+    replaying = true
+    pcall(function()
+        if data == "up" then
+            guestBenchAnimUntil = os.clock() + 3.2
+            local evPipes = loadBenchSfx("pipes")
+            if live(b.Ak_LargeItem) and live(evPipes) then
+                pcall(function() b.Ak_LargeItem:PostAkEvent(evPipes, 0, nil, "") end)
+            end
+            if live(b.AkTimeline) then pcall(function() b.AkTimeline:PlayFromStart() end) end
+            if live(b.NS_ResearchStation_LargeSmoke) then pcall(function() b.NS_ResearchStation_LargeSmoke:Activate(false) end) end
+            local evOpen = loadBenchSfx("open")
+            if live(ak) and live(evOpen) and live(b.SM_ResearchStation_Door) then
+                pcall(function() ak:PostEventAtLocation(evOpen, b.SM_ResearchStation_Door:K2_GetComponentLocation(), { Pitch = 0, Yaw = 0, Roll = 0 }, "", b) end)
+            end
+            if live(b.GarageUpgradeTimeline) then pcall(function() b.GarageUpgradeTimeline:PlayFromStart() end) end
+        elseif data == "close" then
+            guestBenchAnimUntil = os.clock() + 2.0
+            local evClose = loadBenchSfx("close")
+            if live(ak) and live(evClose) and live(b.SM_ResearchStation_Door) then
+                pcall(function() ak:PostEventAtLocation(evClose, b.SM_ResearchStation_Door:K2_GetComponentLocation(), { Pitch = 0, Yaw = 0, Roll = 0 }, "", b) end)
+            end
+            if live(b.GaragePickupClose) then pcall(function() b.GaragePickupClose:PlayFromStart() end) end
+        elseif data == "bp" then
+            guestBenchAnimUntil = os.clock() + 2.5
+            local evStart = loadBenchSfx("pstart")
+            if live(b.Ak_SmallItem) and live(evStart) then
+                pcall(function() b.Ak_SmallItem:PostAkEvent(evStart, 0, nil, "") end)
+            end
+            common.defer(500, function()
+                if not (safety.guest() and live(b)) then return end
+                pcall(function()
+                    if live(b.SM_Blueprint_Item) then b.SM_Blueprint_Item:SetVisibility(true, false) end
+                    local evStop, evDrop = loadBenchSfx("pstop"), loadBenchSfx("rdrop")
+                    if live(b.Ak_SmallItem) and live(evStop) then pcall(function() b.Ak_SmallItem:PostAkEvent(evStop, 0, nil, "") end) end
+                    if live(b.Ak_SmallItem) and live(evDrop) then pcall(function() b.Ak_SmallItem:PostAkEvent(evDrop, 0, nil, "") end) end
+                    if live(b.BlueprintAppear) then b.BlueprintAppear:PlayFromStart() end
+                end)
+            end)
+        end
+    end)
+    replaying = false
+end)
+
+-- ====================================================================================================================
+-- 7. FAX MACHINE (BP_Garage_Faxmachine_C — Друзья по факсу)
+--    Host authoritative message text + FaxPending LED blink + Guest opening a pending fax advances Host's FaxMachineSeen
+--    so BOTH players read the exact same narrative fax message!
+-- ====================================================================================================================
+
+local FAX_PATH = "/Game/Gameplay/CarGarage/Stations/FaxMachine/BP_Garage_Faxmachine.BP_Garage_Faxmachine_C"
+
+local function readFax(fax)
+    local pending, txt = false, ""
+    pcall(function()
+        pending = fax.FaxPending == true
+        local t = fax.CurrentShownText
+        if t ~= nil then
+            local ok, s = pcall(function() return t:ToString() end)
+            if ok and type(s) == "string" then txt = s end
+        end
+    end)
+    return pending, txt
+end
+
+local function hostSyncFax(force)
+    if common.netMode() ~= "listen" or #net.guests() == 0 then return end
+    local fax = firstLive("BP_Garage_Faxmachine_C")
+    if not live(fax) then return end
+    local pending, txt = readFax(fax)
+    local msg = (pending and "1|" or "0|") .. txt
+    local now = os.clock()
+    if force or msg ~= lastFaxSent or now - lastFaxAt >= 5.0 then
+        lastFaxSent, lastFaxAt = msg, now
+        net.toGuests("g.st.fax", msg)
+    end
+end
+
+net.on("g.st.fax", function(_, data)
+    if not safety.guest() or type(data) ~= "string" then return end
+    local pendS, txt = data:match("^([01])|(.*)$")
+    if not pendS then return end
+    local wantPend = pendS == "1"
+    local fax = firstLive("BP_Garage_Faxmachine_C")
+    if not live(fax) then return end
+    local curPend, curTxt = readFax(fax)
+    replaying = true
+    pcall(function()
+        if txt ~= "" and txt ~= curTxt then
+            fax.CurrentShownText = FText(txt)
+            -- If Guest currently has the Fax screen open, live-update the displayed message too!
+            if live(fax.BP_InteractCameraComponent) then
+                local o = {}
+                fax.BP_InteractCameraComponent:GetWidget(o)
+                local w = o.ActiveWidget
+                if live(w) and w:IsA(StaticFindObject("/Game/UI/Garage/FaxMachine/UMG_FaxMachine.UMG_FaxMachine_C")) then
+                    w:ShowMessage(FText(txt), not wantPend, fax.Instance)
+                end
+            end
+        end
+        if wantPend ~= curPend then
+            if wantPend then fax:FaxReady() else fax:NoFax() end
+        end
+    end)
+    replaying = false
+end)
+
+net.on("g.st.faxopen", function(pc)
+    if common.netMode() ~= "listen" or not safety.active() then return end
+    local fax = firstLive("BP_Garage_Faxmachine_C")
+    if not live(fax) then return end
+    replaying = true
+    pcall(function()
+        if fax.FaxPending then
+            local nm = FindFirstOf("BP_NarrativeManager_C")
+            if live(nm) then
+                local outT, outV = {}, {}
+                nm:GetNewFaxLine(outT, outV)
+                if outV.Valid and outT.Text ~= nil then
+                    fax.CurrentShownText = outT.Text
+                end
+            end
+            fax:NoFax()
+        end
+    end)
+    replaying = false
+    pcall(hostSyncFax, true)
 end)
 
 -- ====================================================================================================================
@@ -910,6 +1141,68 @@ local function ensureHooks()
             end
         end
     end
+    -- 6. Fabrication Station / Inventing Bench live print, door close, and screen hooks (Host authoritative)
+    if live(firstLive("BP_Garage_InventingBench_C")) then
+        local function hookBench(fnName, cb)
+            local full = BENCH_PATH .. ":" .. fnName
+            if not hooked[full] and StaticFindObject(full):IsValid() then
+                hooked[full] = true
+                pcall(RegisterHook, full, function(...)
+                    if not safety.active() or replaying or common.netMode() ~= "listen" or #net.guests() == 0 then return end
+                    cb(...)
+                end)
+            end
+        end
+        hookBench("Spawn Upgrade", function()
+            net.toGuests("g.st.benchfx", "up")
+            common.defer(2200, function() pcall(hostSyncBench, true) end)
+        end)
+        hookBench("SpawnRecipeNode", function()
+            net.toGuests("g.st.benchfx", "bp")
+            common.defer(1800, function() pcall(hostSyncBench, true) end)
+        end)
+        hookBench("OnDestroyed_Event_0", function()
+            net.toGuests("g.st.benchfx", "close")
+            common.defer(1500, function() pcall(hostSyncBench, true) end)
+        end)
+        hookBench("ActivateScreen", function()
+            common.defer(80, function() pcall(hostSyncBench, true) end)
+        end)
+        hookBench("Deactivate Screen", function()
+            common.defer(80, function() pcall(hostSyncBench, true) end)
+        end)
+    end
+
+    -- 7. Fax Machine hooks (Host authoritative message + Guest opening a pending fax forwards to Host!)
+    if live(firstLive("BP_Garage_Faxmachine_C")) then
+        local function hookFax(fnName, cb)
+            local full = FAX_PATH .. ":" .. fnName
+            if not hooked[full] and StaticFindObject(full):IsValid() then
+                hooked[full] = true
+                pcall(RegisterHook, full, function(...)
+                    if not safety.active() or replaying then return end
+                    cb(...)
+                end)
+            end
+        end
+        hookFax("FaxReady", function()
+            if common.netMode() == "listen" and #net.guests() > 0 then
+                common.defer(60, function() pcall(hostSyncFax, true) end)
+            end
+        end)
+        hookFax("NoFax", function()
+            if common.netMode() == "listen" and #net.guests() > 0 then
+                common.defer(60, function() pcall(hostSyncFax, true) end)
+            end
+        end)
+        hookFax("BndEvt__Highlight_K2Node_ComponentBoundEvent_1_OnHighlightInteract__DelegateSignature", function()
+            if common.netMode() == "listen" and #net.guests() > 0 then
+                common.defer(260, function() pcall(hostSyncFax, true) end)
+            elseif safety.guest() then
+                net.toHost("g.st.faxopen", "1")
+            end
+        end)
+    end
 end
 
 LoopInGameThreadWithDelay(1000, function()
@@ -920,6 +1213,8 @@ LoopInGameThreadWithDelay(1000, function()
     if mode == "listen" and #net.guests() > 0 then
         pcall(hostSyncCharger, false)
         pcall(hostSyncIncubator, false)
+        pcall(hostSyncBench, false)
+        pcall(hostSyncFax, false)
         -- Detect when Host's Part Shredder finishes dispensing -> notify Guests to turn off beams/particles/audio cleanly!
         local sh = firstLive("BP_Garage_PartShredder_C")
         if live(sh) then
