@@ -17,7 +17,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("Pacific Together Installer")]
 [assembly: System.Reflection.AssemblyProduct("Pacific Together")]
 [assembly: System.Reflection.AssemblyDescription("ARDA Co-op Deployment Terminal for Pacific Drive")]
-[assembly: System.Reflection.AssemblyVersion("0.9.8.3")]
+[assembly: System.Reflection.AssemblyVersion("0.9.8.4")]
 
 static class Pal
 {
@@ -226,7 +226,7 @@ class ArdaHeader : Control
 
         // Right-side ARC telemetry badge
         string verText = string.IsNullOrEmpty(Version) ? "CO-OP BUILD" : "BUILD " + Version.ToUpperInvariant();
-        string subText = "PROTO 12  //  " + StatusTag;
+        string subText = "PROTO 14  //  " + StatusTag;
         using (var fBadge = UI.Mono(9.5f, true))
         using (var fSmall = UI.Mono(8f, false))
         {
@@ -475,7 +475,7 @@ class App : Form
             BackColor = Pal.Recess, ForeColor = Pal.ConsoleText, BorderStyle = BorderStyle.None,
             Font = UI.Mono(9f, false), Margin = new Padding(0), AccessibleName = "Installer output",
             Text = "ARDA CO-OP DEPLOYMENT TERMINAL READY." + Environment.NewLine
-                 + "Single-pak distribution (PT_Coop_P.pak + UE4SS + Native C++ DLL)." + Environment.NewLine
+                 + "Single-pak distribution (PacificTogether.pak + UE4SS + Native C++ DLL)." + Environment.NewLine
                  + "Saves, player_id.txt, nickname.txt, and other mods are preserved automatically."
         };
         outputWrap.Controls.Add(output);
@@ -514,7 +514,7 @@ class App : Form
     {
         var stamp = Stamp(Path.Combine(BaseDir, "game"));
         var version = Regex.Match(stamp, @"^PacificTogether-([\d.]+)");
-        return version.Success ? "v" + version.Groups[1].Value : "v0.9.8.3";
+        return version.Success ? "v" + version.Groups[1].Value : "v0.9.8.4";
     }
 
     string GameRoot()
@@ -562,8 +562,8 @@ class App : Form
         var paks = Path.Combine(root, @"PenDriverPro\Content\Paks\~mods");
         bool lua = Directory.Exists(Path.Combine(bin, @"ue4ss\Mods\PacificTogether\Scripts"));
         bool native = File.Exists(Path.Combine(bin, @"ue4ss\Mods\PacificTogetherNative\dlls\main.dll"));
-        bool coopPak = File.Exists(Path.Combine(paks, "PT_Coop_P.pak"));
-        bool legacyPak = File.Exists(Path.Combine(paks, "PT_Multiplayer_P.pak"));
+        bool coopPak = File.Exists(Path.Combine(paks, "PacificTogether.pak"));
+        bool legacyPak = File.Exists(Path.Combine(paks, "PT_Multiplayer_P.pak")) || File.Exists(Path.Combine(paks, "PT_Coop_P.pak"));
         bool installed = lua && native && coopPak && !legacyPak;
         bool present = lua || native || coopPak || legacyPak;
 
@@ -607,7 +607,7 @@ class App : Form
             header.StatusColor = Pal.Yellow;
             state.ForeColor = Pal.Yellow;
             state.Text = legacyPak
-                ? "> Legacy PT_Multiplayer_P.pak detected. Click REPAIR INSTALL to upgrade cleanly."
+                ? "> Old mod .pak detected. Click REPAIR INSTALL to upgrade cleanly."
                 : "> Partial installation detected. Click REPAIR INSTALL to restore missing files.";
             consoleStatus.Text = "ATTENTION";
             consoleStatus.ForeColor = Pal.Yellow;

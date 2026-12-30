@@ -1,6 +1,6 @@
 """Native UE 4.27 Blueprint bytecode patches for building doors (DoorSync v3).
 
-Patches 2 Blueprints into PT_Coop_P.pak:
+Patches 2 Blueprints into PacificTogether.pak:
   1. BP_Door_Single.uasset/.uexp (inherited by BP_Door_Double and all subclasses):
      - CalcPlayerDotProduct: adds a directional override sentinel on self.MinRandomAngle
          (-1001.0 -> returns -1.0 -> native State 1 / +MaxDoorAngleYPos;

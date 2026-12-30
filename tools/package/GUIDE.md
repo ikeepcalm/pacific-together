@@ -1,6 +1,6 @@
 # Playtester guide
 
-Developer/friend preview **0.9.8.3**, network protocol **14**. Both players need the same download and the supported Pacific Drive build,
+Developer/friend preview **0.9.8.4**, network protocol **14**. Both players need the same download and the supported Pacific Drive build,
 v1.15.0 (build 21896301). The host owns the world and saves. Mixed DLC ownership is not yet verified.
 
 ## Install and connect
@@ -35,9 +35,9 @@ audio streaming.
 
 ## Controls and playtest
 
-- Host drives; the guest opens the **passenger** door with **E** and gets in, and rides in the passenger seat. Open the passenger door from the seat to get out. From the seat, look at the ignition key, the shifter or the radio and press **E** to start/stop the engine, switch P/D or turn the radio on/off; the radio's panel works as the driver's does.
+- Either player can drive: open a front door with **E** and get in on that side. Open the door from the seat to get out. From the seat, look at the ignition key, the shifter or the radio and press **E** to start/stop the engine, switch P/D or turn the radio on/off; the radio's panel works as the driver's does.
 - New game: **E** skips the opening for both players.
-- **Middle mouse** pings; **End** or **F8** resets stuck guest controls.
+- **Mouse4 / Mouse5** (side buttons) ping; **End** or **F8** resets stuck guest controls.
 - **F9** opens the rescue menu when something breaks: **1** teleport to the other player, **2** resync with the host,
   **3** reset controls, **4** story tasks (press a stuck task's number twice to complete it for both; when a quest is done but
   the next one never starts, the list offers to start it). **0** goes back, **F9** closes.
@@ -60,4 +60,4 @@ settings, performance check results and a system summary (`list.txt` in the zip 
 
 The first install of each build saves a backup at `Documents\PacificDrive-saves-backup-<date>.zip`.
 To restore, close the game and extract it over `%LOCALAPPDATA%\PenDriverPro\`.
-Uninstall keeps saves but removes the entire `ue4ss` folder, including other UE4SS mods.
+Uninstall removes the mod's two folders and `PacificTogether.pak`; saves, UE4SS and other mods stay.

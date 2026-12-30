@@ -1752,3 +1752,12 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
   suites, so possibly the inbox change: rerun lootsync2 x3 first). NOT run on d632855: rest of the suite, lag/loss, the 2 h soak.
 - So gate 3 is still open: no single commit has the full suite + lag/loss + a clean soak. Next session: lootsync2 x3, then the
   gates on one commit.
+
+## 2026-12-30: 0.9.8.4, Everelsu's fork merged (owner request, no tests run)
+
+- main fast-forwarded to Everelsu 4b0e21f (0.9.8.3, protocol 14, 34 commits). hewidow's fork (b9be412: guest breakables, plasma
+  generators, lockboxes, launcher hotkeys, zh-CN) not merged: conflicts with the new layout; port it separately.
+- Checked, not played: native build compiles; pak contents compared with a rebuild from the stock game (RELEASING.md).
+- "Other game files" in the Nexus comments = UE4SS zDEV's `CustomGameConfigs` (derived from the listing; the comment names no files).
+  Packages now use the regular 1181 build, same dwmapi.dll and UE4SS.dll.
+- `.github/workflows/release.yml` (from the fork) cannot work here: its UE4SS URL is gone and the pak needs UnrealPak.

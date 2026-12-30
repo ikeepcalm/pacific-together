@@ -506,7 +506,7 @@ local function spawnNativeTool(char, spec, partsStr, tintSpec)
                         c:SetVisibility(ready, false)
                         if not ready then
                             c:Deactivate()
-                            log("PT|hands missing vacuum VFX, update PT_Coop_P.pak")
+                            log("PT|hands missing vacuum VFX, update PacificTogether.pak")
                         end
                         pcall(function() c:SetActorParameter(FName("GoalBp"), a) end)
                         pcall(function() c:SetFloatParameter(FName("intensity"), 1.0) end)

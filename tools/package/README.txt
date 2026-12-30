@@ -1,11 +1,11 @@
-Pacific Together 0.9.8.3 - co-op for Pacific Drive
+Pacific Together 0.9.8.4 - co-op for Pacific Drive
 ================================================
 
 Play Pacific Drive with a friend: one drives, one rides shotgun, both scavenge.
-Release 0.9.8.3: protocol 14. Both players need the same build and unified PT_Coop_P.pak.
+Release 0.9.8.4: protocol 14. Both players need the same build and unified PacificTogether.pak.
 Early access: fully playable, still being polished. If something breaks mid-run, press F9 for the rescue menu.
 
-Both players need this same mod version (0.9.8.3, protocol 14) and the supported Pacific Drive build, v1.15.0 (build 21896301), on Windows.
+Both players need this same mod version (0.9.8.4, protocol 14) and the supported Pacific Drive build, v1.15.0 (build 21896301), on Windows.
 
 Features
 - One car, two players (up to 4 in a lobby): either player can drive or ride shotgun, use the key, shifter, dome light,
@@ -16,7 +16,7 @@ Features
 - One run, start to finish: junctions and the way back to the garage together. Missions, radio, research, upgrades and
   the journal are shared; guests can use garage stations.
 - See each other: a hooded body with a glowing face, native animated held tools (Scrapper, Vacuum, Impact Hammer,
-  Blowtorch, Prybar, Flashlights, Gas Nozzle with stretching hose), name tag with health, and middle-mouse pings.
+  Blowtorch, Prybar, Flashlights, Gas Nozzle with stretching hose), name tag with health, and side-mouse-button pings.
 - Your own health and backpack: the guest takes their own damage and radiation; on death their items wait in a crate
   and they respawn at the car. The host keeps the guest's backpack for next time.
 - Native Multiplayer menu right on the title screen: join via Steam invites, local LAN discovery, or IPv4 address.
@@ -25,9 +25,9 @@ Features
 Install / Update
 1. Close Pacific Drive. Extract PacificTogether-<version>.zip to a folder (right-click, Extract All) and open
    PacificTogether.exe inside it. Check the game folder it found. (If downloading the Nexus/Vortex archive without
-   PacificTogether.exe, install via Vortex or run install.cmd.)
+   PacificTogether.exe, follow README-NEXUS.txt inside it.)
 2. Click Install. The installer automatically backs up your saves on first install of a new build, cleanly replaces
-   old script layouts, installs the single unified PT_Coop_P.pak into ~mods, and removes any legacy PT_Multiplayer_P.pak.
+   old script layouts, installs the single unified PacificTogether.pak into ~mods, and removes the mod's older .pak files.
    Windows may warn about an unknown publisher: More info, Run anyway.
 3. Launch Pacific Drive through Steam and open Multiplayer below Play.
 
@@ -44,12 +44,12 @@ Controls
 - H while looking at your friend up close: patch them up (40% health, once every 3 minutes each).
 - F9 menu, item 5: performance mode on/off (for a CPU-limited PC: the car mirror and rain cameras redraw 10 times a second instead of every frame, shorter view and shadow distance, thinner foliage, no volumetric fog; the resolution stays; remembered).
 - F9 menu, item 6: performance check (10 s): FPS as set and at half resolution, so you know whether the GPU or the CPU limits; the result is on screen and in the log.
-- Middle mouse (or G): ping a spot for your friend.
+- Mouse4 / Mouse5 (side buttons): ping a spot for your friend.
 - F9: rescue menu (teleport to your friend, resync, unstick controls, complete a stuck story task).
 - End or F8: unstick the guest's controls. Host Esc pauses both games.
 
 Known issues
-- Only the host drives and plans the route. Detailing and quirk hints are host-only; the Chrono Dilator is off in co-op.
+- The Chrono Dilator is off in co-op.
 - An anchor picked up by the guest can sometimes be deposited twice.
 - A few anomalies are not visible to the guest; weather or time of day can differ between the players.
 - Tutorial steps done by the guest alone do not count for the host. Mixed DLC between players is untested.
@@ -60,9 +60,9 @@ The log is in PenDriverPro\Binaries\Win64\ue4ss. More help is in GUIDE.md. Relea
 
 Uninstall
 Close Pacific Drive and click Uninstall in the installer, or run install.cmd -Uninstall.
-This removes Pacific Together's mod folders and PT_Coop_P.pak (plus any legacy PT_Multiplayer_P.pak). Saves, shared UE4SS files and other mods are kept.
+This removes Pacific Together's mod folders and PacificTogether.pak (plus its older .pak files). Saves, shared UE4SS files and other mods are kept.
 Every first install of a build backs up your saves to Documents\PacificDrive-saves-backup-<date>.zip; to restore, close
 the game and extract it over %LOCALAPPDATA%\PenDriverPro\.
 
 Support the mod: https://www.patreon.com/cw/ikeepcalm
-Built on UE4SS. A fan project, not affiliated with Ironwood Studios. Contains no game files.
+Built on UE4SS. A fan project, not affiliated with Ironwood Studios. PacificTogether.pak contains modified Pacific Drive assets.

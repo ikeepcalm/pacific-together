@@ -3,7 +3,7 @@
 Export the hardware once with Blender -b PD-Shifter.blend -P tools/pak-patch/export_cabin.py
 -- local/navbuild/cabin.json. The package reuses stock vehicle materials.
 
-Patches 3 Blueprints into PT_Coop_P.pak:
+Patches 3 Blueprints into PacificTogether.pak:
   1. BP_CarPart_Door_Base.uasset/.uexp (Stage 1):
      Both SLOT_FrontLeftDoor (0) and SLOT_FrontRightDoor (1) support native entry/exit/highlight.
   2. BP_PlayerCarNew.uasset/.uexp (Stage 2):
@@ -22,7 +22,7 @@ Patches 3 Blueprints into PT_Coop_P.pak:
      is invalid.
 
 All 3 patched assets are verified end-to-end via tools/kdis/kdis.py (zero parse errors + exact
-in-memory bytecode sizes) before packing and deploying PT_Coop_P.pak to ~mods.
+in-memory bytecode sizes) before packing and deploying PacificTogether.pak to ~mods.
 """
 from pathlib import Path
 import hashlib
@@ -45,7 +45,7 @@ import cabin
 SRC_DIR = ROOT / "local/extracted_car_entry/PenDriverPro/Content"
 MODEL_SRC_DIR = ROOT / "local/extracted_car_models/PenDriverPro/Content"
 OUT_ROOT = ROOT / "local/pak_patch/staged"
-PAK_OUT = ROOT / "local/pak_patch/PT_Coop_P.pak"
+PAK_OUT = ROOT / "local/pak_patch/PacificTogether.pak"
 
 REL_DOOR = Path("Gameplay/Inventory/Items/Car/Doors/BP_CarPart_Door_Base.uasset")
 REL_CAR = Path("Characters/PlayerCar/BP_PlayerCarNew.uasset")
@@ -1016,7 +1016,7 @@ MENU_COOKED_DIR = ROOT / "tools/menu-pak/cooked"
 
 
 def stage_menu_widgets(staged_root: Path) -> set[Path]:
-    """Copy cooked native multiplayer menu widgets into the unified PT_Coop_P.pak."""
+    """Copy cooked native multiplayer menu widgets into the unified PacificTogether.pak."""
     staged: set[Path] = set()
     if not MENU_COOKED_DIR.is_dir():
         return staged

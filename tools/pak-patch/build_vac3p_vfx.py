@@ -1,4 +1,4 @@
-"""Generate 100% native 3rd-person Thermal Vacuum T2 Niagara core assets and update PT_Coop_P.pak.
+"""Generate 100% native 3rd-person Thermal Vacuum T2 Niagara core assets and update PacificTogether.pak.
 
 Stock NS_Extractor2_core renders its fiery plasma vortex via two additive Niagara mesh materials
 (M_extractor2Core and M_extractor2CoreLighting) whose compiled uniform buffers default FPFOVBlend=1.0
@@ -36,13 +36,13 @@ import uinfo
 GAME_PAK0 = Path(r"D:\SteamLibrary\steamapps\common\Pacific Drive\PenDriverPro\Content\Paks\pakchunk0-WindowsNoEditor.pak")
 UNREALPAK = Path(r"D:\UnrealEngine\UE_4.27\Engine\Binaries\Win64\UnrealPak.exe")
 COOKED_OUT = ROOT / "tools/pak-patch/cooked"
-PAK_LOCAL = ROOT / "local/pak_patch/PT_Coop_P.pak"
+PAK_LOCAL = ROOT / "local/pak_patch/PacificTogether.pak"
 DEPLOY_TARGETS = [
-    Path(r"D:\SteamLibrary\steamapps\common\Pacific Drive\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
-    Path(r"D:\PacificTogetherTest\client1\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
-    Path(r"D:\PacificTogetherTest\client2\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
-    Path(r"D:\PTNativeSeatsTest\client1\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
-    Path(r"D:\PTNativeSeatsTest\client2\PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak"),
+    Path(r"D:\SteamLibrary\steamapps\common\Pacific Drive\PenDriverPro\Content\Paks\~mods\PacificTogether.pak"),
+    Path(r"D:\PacificTogetherTest\client1\PenDriverPro\Content\Paks\~mods\PacificTogether.pak"),
+    Path(r"D:\PacificTogetherTest\client2\PenDriverPro\Content\Paks\~mods\PacificTogether.pak"),
+    Path(r"D:\PTNativeSeatsTest\client1\PenDriverPro\Content\Paks\~mods\PacificTogether.pak"),
+    Path(r"D:\PTNativeSeatsTest\client2\PenDriverPro\Content\Paks\~mods\PacificTogether.pak"),
 ]
 UE_COOKED_VFX = ROOT / "local/vac3p_cook/Saved/Cooked/WindowsNoEditor/Vac3P/Content/PacificTogether/VFX"
 
@@ -281,7 +281,7 @@ def pack_into_coop_pak(assets: dict[str, bytes], deploy: bool) -> None:
 
     prefix = "PenDriverPro/Content/"
     if prefix + "Characters/Player/PDP_MainCharacter.uexp" not in data:
-        raise ValueError("Base PT_Coop_P.pak is missing co-op player blueprint")
+        raise ValueError("Base PacificTogether.pak is missing co-op player blueprint")
     # Remove any previous PacificTogether/VFX/* entries before adding fresh ones
     for k in [k for k in data if k.startswith(prefix + "PacificTogether/VFX/")]:
         del data[k]
@@ -307,7 +307,7 @@ def pack_into_coop_pak(assets: dict[str, bytes], deploy: bool) -> None:
         finally:
             check.f.close()
         if got != data:
-            raise ValueError("Packed PT_Coop_P.pak failed verification!")
+            raise ValueError("Packed PacificTogether.pak failed verification!")
         dest.replace(PAK_LOCAL)
     print(f"Packed {len(data)} files into {PAK_LOCAL} ({PAK_LOCAL.stat().st_size} bytes)")
 
@@ -320,7 +320,7 @@ def pack_into_coop_pak(assets: dict[str, bytes], deploy: bool) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--deploy", action="store_true", help="Copy updated PT_Coop_P.pak to Steam & client1/client2")
+    ap.add_argument("--deploy", action="store_true", help="Copy updated PacificTogether.pak to Steam & client1/client2")
     args = ap.parse_args()
     assets = build_assets()
     pack_into_coop_pak(assets, deploy=args.deploy)

@@ -1,4 +1,4 @@
--- Drive the actual PT_Coop_P entry path on both peers. No synthetic seat RPC.
+-- Drive the actual PacificTogether.pak entry path on both peers. No synthetic seat RPC.
 return function(T)
     local C = require("scenarios.carlib")(T)
     local S = require("scenarios.sessionlib")(T)

@@ -8,7 +8,7 @@ Patches BP_CarPart_Door_Base.uasset/.uexp in-place (zero .uexp size change!) so 
     for ExecuteUbergraph_BP_CarPart_Door_Base and UpdateHighlight.
   - Rewrites the 8 `EqualEqual_ByteByte(DoorLocation, 0)` checks to `LessEqual_ByteByte(DoorLocation, 1)`
     while leaving all Trunk (5) and OnDoorStateChanged comparisons untouched.
-  - Verifies the patched asset with tools/kdis/kdis.py and packs PT_Coop_P.pak via UnrealPak.exe.
+  - Verifies the patched asset with tools/kdis/kdis.py and packs PacificTogether.pak via UnrealPak.exe.
 """
 from pathlib import Path
 import shutil
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = ROOT / "local/extracted_car_entry/PenDriverPro/Content"
 REL_ASSET = Path("Gameplay/Inventory/Items/Car/Doors/BP_CarPart_Door_Base.uasset")
 OUT_ROOT = ROOT / "local/pak_patch/staged"
-PAK_OUT = ROOT / "local/pak_patch/PT_Coop_P.pak"
+PAK_OUT = ROOT / "local/pak_patch/PacificTogether.pak"
 UNREAL_PAK = Path("D:/UnrealEngine/UE_4.27/Engine/Binaries/Win64/UnrealPak.exe")
 MODS_DIR = Path(r"D:\SteamLibrary\steamapps\common\Pacific Drive\PenDriverPro\Content\Paks\~mods")
 

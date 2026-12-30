@@ -1,8 +1,8 @@
 # Releases
 
-Current preview: **0.9.4.1**, protocol **9** (2026-11-16). Version constants live in
-`mod/PacificTogether/Scripts/common.lua`; the native runtime version is `NATIVE_VERSION` in `dllmain.cpp`.
-The UE4SS-facing `ModVersion` label still says 0.0.5; reconcile that metadata before packaging a public build. Changes go in
+Current preview: **0.9.8.4**, protocol **14** (2026-12-30). Version constants live in
+`mod/PacificTogether/Scripts/core/common.lua`; the native runtime version is `NATIVE_VERSION` in `dllmain.cpp`.
+`ModVersion` in the same file must match. Changes go in
 [../CHANGELOG.md](../CHANGELOG.md).
 
 ## Visibility and versioning
@@ -37,7 +37,8 @@ Build the native mod first, then run:
 tools\package\package.ps1
 ```
 
-The script requires a clean `mod/` tree and the pinned UE4SS zip (override with `-UE4SSZip`). It produces
+The script requires a clean `mod/` tree, `local/pak_patch/PacificTogether.pak` and the pinned **regular** UE4SS zip (override with
+`-UE4SSZip`; upstream keeps it in the `experimental` archive release). It produces
 `dist/PacificTogether-<version>-dev-<commit>.zip` and `dist/SHA256SUMS.txt`: the folder below with the launcher
 `PacificTogether.exe` at its top (`dist/PacificTogether-<version>-dev-<commit>/` is the same package unpacked). The launcher
 no longer embeds the package: Defender's ML heuristic flagged the 0.9.0 single exe as `Trojan:Win32/Wacatac.C!ml`.
@@ -54,11 +55,21 @@ game/                               payload installed into PenDriverPro/Binaries
     Mods/PacificTogetherNative/      dlls/main.dll
 ```
 
-The package bundles UE4SS without debug symbols/docs and disables its console windows. No game files or test bots ship.
+`...-nexus.zip` is the upload for Nexus Mods: no `.exe`, no scripts, laid out as `PenDriverPro/...`. Do not package the zDEV UE4SS:
+its `CustomGameConfigs` names ~57 other games and got the upload reported. `package.ps1` refuses such files.
+
+`PacificTogether.pak` must be installed in `Paks/~mods`: without a `_P` suffix it overrides the stock files only because `~mods` sorts
+before `pakchunk*` (UE 4.27.2 `IPlatformFilePak.cpp`); another mod's `_P` pak wins over it. In 0.9.8.4 it is `PT_Coop_P.pak` from
+Everelsu's v0.9.8.3 release, renamed, SHA-256
+`55ac41e777ab9b224040894348654273fa3ef9f70400501538acab3e483d4653`. Rebuilding it needs UnrealPak and `local/navbuild/cabin.json`
+(from Everelsu). On 2026-12-30 every file in it matched a rebuild from the stock game or the cooked files in git, except
+`SM_PlayerCar_Interior_01`, which needs that JSON.
+
+The package disables UE4SS's console windows. No test bots ship.
 Test-only native functions are gated at runtime by `PT_SCENARIO`; `package.ps1` also builds main.dll with `PT_PUBLIC` (T08), which leaves them out, and fails if they are present.
 
 The installer verifies the game exe hash, backs up saves on the first install of each build and writes the chosen join
-address. Uninstall removes the entire `ue4ss` folder, including other UE4SS mods. Player instructions live in
+address. Uninstall removes the mod's folders and pak, and keeps UE4SS and other mods. Player instructions live in
 [../tools/package/GUIDE.md](../tools/package/GUIDE.md).
 
 ## Release notes

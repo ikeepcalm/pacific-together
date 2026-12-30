@@ -476,7 +476,7 @@ local function build(pc)
     local w = createWidget("WBP_Multiplayer", pc)
     if not valid(w) then
         if not missingPakLogged then
-            log("PT|coopmenu missing multiplayer widgets in PT_Coop_P.pak")
+            log("PT|coopmenu missing multiplayer widgets in PacificTogether.pak")
             missingPakLogged = true
         end
         return

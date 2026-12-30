@@ -5,6 +5,21 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+## [0.9.8.4] - 2026-12-30 (preview, not tested)
+
+Network protocol **14**. The host and all guests need this same version (a 0.9.8.3 player cannot join).
+Supports Pacific Drive v1.15.0 (Steam build 21896301).
+
+This release brings in Everelsu's fork (0.9.8 to 0.9.8.3 below): the in-game Multiplayer menu, shared storage, downed players and
+revives, prologue, story and route map sync, and new car sync. Thank you, Everelsu!
+
+### Changed
+
+- **New .pak name:** `PT_Coop_P.pak` is now `PacificTogether.pak`. The installer removes the old one; if you install by hand, delete it.
+- **Cleaner download:** the package no longer carries UE4SS developer files (debugger mods, settings for dozens of other games).
+- **Nexus download:** extracts straight into the game folder and has no programs or scripts in it. UE4SS is included.
+- **Nickname:** the default name comes from Steam itself; the mod no longer reads Steam's login file.
+
 ## [0.9.8.3] - 2026-12-29
 
 Network protocol **14**. The host and all guests need the same build.

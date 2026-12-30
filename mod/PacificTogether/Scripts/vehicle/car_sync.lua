@@ -1,5 +1,5 @@
 -- CarSync v3: Event-driven epoch ownership controller for Dual-Physics Co-Simulation.
--- Pairs with native C++ car_sync.cpp (UDP Frame 10, 84 bytes packed) and PT_Coop_P.pak.
+-- Pairs with native C++ car_sync.cpp (UDP Frame 10, 84 bytes packed) and PacificTogether.pak.
 --   * Both Host and Client ALWAYS keep Chassis simulating real PhysX + IWCarPhysics (zero kinematic flips!).
 --   * Host is the single arbiter of monotonic `epoch` and vehicle owner (`g.carsync.req` -> `g.carsync.own`).
 --   * Guest claims ownership immediately when seated in driver seat `D` (and in Drive with ignition ON while in Garage).
@@ -359,7 +359,7 @@ LoopInGameThreadWithDelay(100, function()
             net.toHost("g.carsync.req", "release")
             log("PT|carsync guest released epoch=%d", cliEpoch)
         elseif cliMode == 2 then
-            -- Keep driver socket on the left so PT_Coop_P.pak passenger guard never drops WASD
+            -- Keep driver socket on the left so PacificTogether.pak passenger guard never drops WASD
             local sock = c.TempSocket_Seat
             if valid(sock) and sock.RelativeLocation.Y > 0 then sock.RelativeLocation.Y = -sock.RelativeLocation.Y end
         end

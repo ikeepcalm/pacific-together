@@ -2,7 +2,7 @@
 --   1. Building & Garage doors (BP_Door_Single, BP_Door_Double, BP_Door_Sliding_Single, BP_Prop_FacilityDoor,
 --      and external locks BP_ExternalDoorLock_Keypad / BP_ExternalDoorLock_HandDryer) — BOTH map-placed (Garage,
 --      missions) AND procedural zone copies:
---      * Uses PT_Coop_P.pak bytecode patches in BP_Door_Single & BP_Door_Double:
+--      * Uses PacificTogether.pak bytecode patches in BP_Door_Single & BP_Door_Double:
 --          - CalcPlayerDotProduct honors self.MinRandomAngle = -1001.0 (State 1) / -1002.0 (State 2) so doors
 --            ALWAYS swing smoothly via native AnimTimeline / Timeline_0 in the opener's exact side/direction!
 --          - ForceUnlockDoor natively calls BP_LockedComponent:SetLockStrength(0) (clears SE_Locked_C padlock UI).

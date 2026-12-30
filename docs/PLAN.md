@@ -39,7 +39,8 @@ Current player-facing behavior: [../README.md](../README.md). Results and remain
 - One game build: Steam buildid 21896301 (v1.15.0, last patch 23 Feb 2026), exe SHA-256 in `CLAUDE.md`. Steam only;
   Epic / Xbox / Game Pass builds are out of scope.
 - Both players run the same game build and the same mod version. The mod checks game/mod/protocol versions on join and refuses mismatches. DLC reporting and mixed ownership remain open (W10).
-- No game files or extracted assets ship or get committed. The release is our code plus a pinned UE4SS.
+- The release is our code, a pinned UE4SS and `PacificTogether.pak`, which holds patched copies of game assets (owner decision
+  2026-12-30, with the merge of Everelsu's 0.9.8.3). Stock game files and raw extracted assets still do not ship or get committed.
 - Keep the mod client-side without separate online services; official game support is outside this project.
 
 ## 3. Current architecture

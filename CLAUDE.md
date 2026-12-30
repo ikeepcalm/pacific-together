@@ -31,7 +31,8 @@ If the tested executable differs, stop and report it.
 
 - Never modify the real install or saves; use isolated test copies (`setup-test.ps1`, `-NotInstalled`).
 - Ask before installing software, downloading large files or using accounts. Pin downloads by SHA-256 from official sources.
-- No game files or extracted assets in git. Keep research extraction under `local/`.
+- No stock game files or raw extracted assets in git; keep research extraction under `local/`. Exception (owner, 2026-12-30): the
+  cooked inputs of `PacificTogether.pak` under `tools/*/cooked`; the pak itself stays in `local/pak_patch/`.
 - Record observations, derived facts, guesses and unknowns separately, with source/result paths. Link detailed reports
   instead of copying them into every document.
 - Claim only checks that ran. Automated two-client passes do not prove rendered input, audio or every gameplay path.

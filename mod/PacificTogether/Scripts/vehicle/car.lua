@@ -1,4 +1,4 @@
--- PT_Coop_P runs the local seat, door timelines, view and dashboard. The host
+-- PacificTogether.pak runs the local seat, door timelines, view and dashboard. The host
 -- arbitrates seats, mirrors remote bodies and owns the shared vehicle state.
 local UEHelpers = require("UEHelpers")
 local common = require("common")
@@ -221,7 +221,7 @@ function M.writeInstProps(it, h, f, b)
     end)
 end
 
--- Passenger seat, ARC, and map screen are baked natively in PT_Coop_P.pak.
+-- Passenger seat, ARC, and map screen are baked natively in PacificTogether.pak.
 
 -- doors and the rear hatch (BP_CarPart_Door_Base on SLOT_*Door / Slot_Trunk): slot name -> part
 -- Opening only unlatches one; its mesh then swings on physics. The guest's copy stayed shut (no physics there), and the
@@ -2192,7 +2192,7 @@ local function hookAll()
             if not M.hookedBP[method] then allHooked = false end
         end
     end
-    -- Sync manual door/hood/trunk open & shut intents to the host; entry/exit runs 100% natively via PT_Coop_P.pak!
+    -- Sync manual door/hood/trunk open & shut intents to the host; entry/exit runs 100% natively via PacificTogether.pak!
     for fn, suffix in pairs({ AttemptOpen = "", AttemptShut = "|shut" }) do
         for _, path in ipairs({ DOORBP, HOODBP }) do
             local okd, errd = M.hookedBP[path .. fn], nil
@@ -2429,7 +2429,7 @@ local function guestTick()
         softenCarInteraction(me, car)
         protectCarDoors(car)
         syncOccupiedEntry(car, me, remoteOcc:find("D", 1, true) ~= nil, remoteOcc:find("P", 1, true) ~= nil)
-        -- Native PT_Coop_P.pak seating: never mute CommandEnterCar / Exit Car (unless seat is occupied)!
+        -- Native PacificTogether.pak seating: never mute CommandEnterCar / Exit Car (unless seat is occupied)!
         -- Mute OnRep_ReplicatedMovement + OnRep_AttachmentReplication while seated & exiting so server pawn replication
         -- cannot jitter the camera or teleport the guest back into the car during ExitCarTimeline.
         local attached = same(me:GetAttachParentActor(), car)

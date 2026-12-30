@@ -1,4 +1,4 @@
-"""Refresh an existing unified PT_Coop_P.pak, preserving unrelated assets byte for byte."""
+"""Refresh an existing unified PacificTogether.pak, preserving unrelated assets byte for byte."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -21,9 +21,9 @@ def main():
     parser.add_argument('base',type=Path)
     parser.add_argument('--unrealpak',default='D:/UnrealEngine/UE_4.27/Engine/Binaries/Win64/UnrealPak.exe')
     args=parser.parse_args()
-    output=ROOT/'local/pak_patch/PT_Coop_P.pak'
-    if args.base.resolve()==output.resolve() or args.base.name!='PT_Coop_P.pak':
-        parser.error('Supply a separate unified PT_Coop_P.pak as the base')
+    output=ROOT/'local/pak_patch/PacificTogether.pak'
+    if args.base.resolve()==output.resolve() or args.base.name!='PacificTogether.pak':
+        parser.error('Supply a separate unified PacificTogether.pak as the base')
     data=contents(args.base)
     prefix='PenDriverPro/Content/'
     if prefix+'Characters/Player/PDP_MainCharacter.uexp' not in data:

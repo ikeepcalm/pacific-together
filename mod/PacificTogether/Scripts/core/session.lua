@@ -41,43 +41,6 @@ local function sanitizeNick(raw)
     if #s > 32 then s = s:sub(1, 32) end
     return s
 end
-local function readSteamVdfNick()
-    local candidates = {
-        "C:\\Program Files (x86)\\Steam\\config\\loginusers.vdf",
-        "C:\\Program Files\\Steam\\config\\loginusers.vdf",
-        "D:\\Steam\\config\\loginusers.vdf",
-    }
-    local pf86 = os.getenv("ProgramFiles(x86)")
-    if pf86 and pf86 ~= "" then
-        table.insert(candidates, 1, pf86 .. "\\Steam\\config\\loginusers.vdf")
-    end
-    for _, path in ipairs(candidates) do
-        local f = io.open(path, "r")
-        if f then
-            local content = f:read("*a") or ""
-            f:close()
-            -- Parse Steam VDF user blocks: pick MostRecent=="1", else highest timestamp, else first PersonaName
-            local bestName, bestScore = nil, -1
-            for block in content:gmatch('"%d+"%s*(%b{})') do
-                local pname = block:match('"PersonaName"%s*"([^"]+)"')
-                if pname and pname ~= "" then
-                    local recent = block:match('"MostRecent"%s*"1"') ~= nil
-                    local ts = tonumber(block:match('"Timestamp"%s*"(%d+)"') or block:match('"timestamp"%s*"(%d+)"')) or 0
-                    local score = (recent and 1e15 or 0) + ts
-                    if score > bestScore then
-                        bestScore = score
-                        bestName = sanitizeNick(pname)
-                    end
-                end
-            end
-            if bestName and bestName ~= "" then
-                log("PT|session steam vdf nickname='%s' (%s)", bestName, path)
-                return bestName
-            end
-        end
-    end
-    return ""
-end
 local function readNickname()
     local env = os.getenv("PT_NICK")
     if env and env ~= "" then return sanitizeNick(env) end
@@ -88,7 +51,7 @@ local function readNickname()
         local clean = sanitizeNick(line)
         if clean ~= "" then return clean end
     end
-    return readSteamVdfNick()
+    return "" -- the Steam persona is used then (steam.identity)
 end
 local JOIN = joinAddress()
 local NICKNAME = readNickname()
@@ -482,7 +445,7 @@ local function onHello(pc, s)
     -- S2: a guest with Steam is named by its persona and keyed by its SteamID; the login name stays as the backpack's old key
     guests[key] = { lease = common.lease(pc), caps = h.caps, login = name, sid = h.sid and h.sid:match("^%d+$"), pid = h.pid and h.pid:match("^%x+$"), dlc = h.dlc }
     log("PT|session guest %s login=%s sid=%s pid=%s dlc=%s", key, name, tostring(guests[key].sid), tostring(guests[key].pid), tostring(h.dlc))
-    -- S2: custom nickname (nickname.txt / Steam loginusers.vdf) or Steam persona works on both Steam and Direct IP!
+    -- S2: custom nickname (nickname.txt) or Steam persona works on both Steam and Direct IP!
     if h.name and h.name ~= "" then
         local decoded = sanitizeNick(h.name:gsub("%%(%x%x)", function(x) return string.char(tonumber(x, 16)) end))
         if decoded ~= "" then name = decoded end

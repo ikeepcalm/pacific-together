@@ -2,9 +2,9 @@
 
 Pacific Together adds online co-op for 2–4 players to *Pacific Drive*. Share one station wagon, swap drivers, and take the host’s save from the garage into the Zone. You can start with the prologue or load an existing save.
 
-**Playtest build 0.9.8.3** · Windows · *Pacific Drive* 1.15.0 on Steam (build 21896301). Everyone in the lobby needs the same mod build.
+**Playtest build 0.9.8.4** · Windows · *Pacific Drive* 1.15.0 on Steam (build 21896301). Everyone in the lobby needs the same mod build.
 
-[Download the mod](https://github.com/Everelsu/pacific-together/releases/tag/v0.9.8.3) · [Changelog](CHANGELOG.md)
+[Download the mod](https://github.com/ikeepcalm/pacific-together/releases/tag/v0.9.8.4) · [Changelog](CHANGELOG.md)
 
 ## Screenshots
 
@@ -32,7 +32,7 @@ The host owns the world and saves. Guests can join through Steam, LAN discovery,
 2. Run `PacificTogether.exe`, check the game folder, and click **Install mod**. You can also run `install.cmd` from the extracted folder.
 3. Launch *Pacific Drive* through Steam. Open **Multiplayer** below **Play**.
 
-If you already use UE4SS and Vortex, the release also has a separate Vortex package with its own installation instructions.
+The release also has a `-nexus.zip` without the launcher: install it with Vortex or extract it into the game folder. It includes the required UE4SS build.
 
 ## Play together
 
@@ -58,7 +58,7 @@ If you already use UE4SS and Vortex, the release also has a separate Vortex pack
 - DLC-only areas with mixed DLC ownership still need testing.
 - Shopping lists and pinned recipes are local to each player.
 
-If you find a bug, include the mod version, which player saw it, and what you were doing just before it happened. Logs from both PCs help track down a desync. The main log is at `PenDriverPro\Binaries\Win64\ue4ss\UE4SS.log` inside the game folder. [Report a bug](https://github.com/Everelsu/pacific-together/issues)
+If you find a bug, include the mod version, which player saw it, and what you were doing just before it happened. Logs from both PCs help track down a desync. The main log is at `PenDriverPro\Binaries\Win64\ue4ss\UE4SS.log` inside the game folder. [Report a bug](https://github.com/ikeepcalm/pacific-together/issues)
 
 ## Uninstall
 
@@ -66,6 +66,6 @@ Close the game, then click **Uninstall** in `PacificTogether.exe` or run `instal
 
 ## Credits and development
 
-Maintained by Everelsu. Forked from [ikeepcalm/pacific-together](https://github.com/ikeepcalm/pacific-together) and built on [RE-UE4SS](https://github.com/UE4SS-RE/RE-UE4SS). *Pacific Drive* is by Ironwood Studios. Pacific Together is an unofficial fan mod.
+By [ikeepcalm](https://github.com/ikeepcalm) and [Everelsu](https://github.com/Everelsu/pacific-together), whose fork is the basis of 0.9.8. Built on [RE-UE4SS](https://github.com/UE4SS-RE/RE-UE4SS). *Pacific Drive* is by Ironwood Studios. Pacific Together is an unofficial fan mod; `PacificTogether.pak` contains modified game assets.
 
 [License](LICENSE) · [Development](docs/DEVELOPING.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md)

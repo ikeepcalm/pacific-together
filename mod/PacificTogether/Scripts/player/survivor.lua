@@ -1,5 +1,5 @@
 -- Remote Rogue: one skinned ALS mesh per player. Retain the former procedural
--- body as a compatibility fallback when the new PT_Coop_P.pak is missing.
+-- body as a compatibility fallback when the new PacificTogether.pak is missing.
 local common = require("common")
 local log = common.log
 

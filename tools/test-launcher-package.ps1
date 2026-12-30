@@ -28,9 +28,9 @@ Copy-Item -LiteralPath $GameExe -Destination "$gameBin\PenDriverPro-Win64-Shippi
 if ($LASTEXITCODE) { throw 'isolated installation failed' }
 $module = Join-Path $gameBin 'ue4ss\Mods\PacificTogether\Scripts\world\worldclock.lua'
 Check (Test-Path $module) 'mod installs into the isolated copy'
-$installedPak = Join-Path $game 'PenDriverPro\Content\Paks\~mods\PT_Coop_P.pak'
-Check (Test-Path -LiteralPath $installedPak) 'installer placed PT_Coop_P.pak in ~mods'
-Check ((Get-FileHash -LiteralPath $installedPak).Hash -eq (Get-FileHash -LiteralPath "$cache\paks\PT_Coop_P.pak").Hash) 'installed PT_Coop_P.pak matches bundled file'
+$installedPak = Join-Path $game 'PenDriverPro\Content\Paks\~mods\PacificTogether.pak'
+Check (Test-Path -LiteralPath $installedPak) 'installer placed PacificTogether.pak in ~mods'
+Check ((Get-FileHash -LiteralPath $installedPak).Hash -eq (Get-FileHash -LiteralPath "$cache\paks\PacificTogether.pak").Hash) 'installed PacificTogether.pak matches bundled file'
 Check (!(Test-Path -LiteralPath (Join-Path $game 'PenDriverPro\Content\Paks\~mods\PT_Multiplayer_P.pak'))) 'legacy PT_Multiplayer_P.pak not left behind'
 $otherMod = Join-Path $gameBin 'ue4ss\Mods\ExampleMod'
 $otherPak = Join-Path $game 'PenDriverPro\Content\Paks\~mods\ExampleMod.pak'
@@ -55,7 +55,7 @@ if ($LASTEXITCODE) { throw 'isolated uninstall failed' }
 foreach ($mod in 'PacificTogether', 'PacificTogetherNative') {
     Check (!(Test-Path -LiteralPath "$gameBin\ue4ss\Mods\$mod")) "uninstall removed $mod"
 }
-foreach ($pak in 'PT_Coop_P.pak', 'PT_Multiplayer_P.pak') {
+foreach ($pak in 'PacificTogether.pak', 'PT_Coop_P.pak', 'PT_Multiplayer_P.pak') {
     Check (!(Test-Path -LiteralPath (Join-Path $game "PenDriverPro\Content\Paks\~mods\$pak"))) "uninstall removed $pak"
 }
 foreach ($kept in "$otherMod\enabled.txt", $otherPak, "$saves\test.sav", "$gameBin\ue4ss\UE4SS.dll", "$gameBin\dwmapi.dll") {

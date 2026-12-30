@@ -35,8 +35,8 @@ Write-Host "Game: $GameDir"
 $modNames = @('PacificTogether', 'PacificTogetherNative')
 $modDir = Join-Path $bin 'ue4ss\Mods'
 $modsDir = Join-Path $GameDir 'PenDriverPro\Content\Paks\~mods'
-$pakNames = @('PT_Coop_P.pak')
-$legacyPakNames = @('PT_Multiplayer_P.pak')
+$pakNames = @('PacificTogether.pak')
+$legacyPakNames = @('PT_Multiplayer_P.pak', 'PT_Coop_P.pak')  # PT_Coop_P.pak: the name before 0.9.8.4
 $movies = Join-Path $GameDir "PenDriverPro\Content\Movies"
 $skipped = Join-Path $movies "PacificTogether-skipped"
 
@@ -136,18 +136,18 @@ foreach ($mod in $modNames) {
 $legacyDll = Join-Path $modDir 'PacificTogether\dlls\main.dll'
 if (Test-Path -LiteralPath $legacyDll -PathType Leaf) { Remove-Item -LiteralPath $legacyDll -Force }
 New-Item -ItemType Directory -Force -Path $modsDir | Out-Null
-# Remove legacy split paks now merged into PT_Coop_P.pak so they never conflict.
+# Remove legacy split paks now merged into PacificTogether.pak so they never conflict.
 foreach ($oldPak in $legacyPakNames) {
     $oldPath = Join-Path $modsDir $oldPak
     if (Test-Path -LiteralPath $oldPath -PathType Leaf) {
         Remove-Item -LiteralPath $oldPath -Force
-        Write-Host "Removed legacy $oldPak (now merged into PT_Coop_P.pak)."
+        Write-Host "Removed legacy $oldPak (now merged into PacificTogether.pak)."
     }
 }
 foreach ($pak in $pakNames) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "paks\$pak") -Destination (Join-Path $modsDir $pak) -Force
 }
-Write-Host "Installed unified PT_Coop_P.pak into ~mods."
+Write-Host "Installed unified PacificTogether.pak into ~mods."
 $joinFile = Join-Path $bin "ue4ss\Mods\PacificTogether\join.txt"
 if ($Join) {
     [IO.File]::WriteAllText($joinFile, $Join)
