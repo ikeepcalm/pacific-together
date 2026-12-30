@@ -1774,3 +1774,17 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
 - The 1-2 minute start was the game's own shader cache, not the pak: "Disk cache is stale", 6759 + 252 PSOs rebuilt in 58 s before the
   first UE4SS object. The game then crashed on exit (crash marker: old 0.9.3.2 Lua), cause not known.
 - menunative advertised protocol 11 / 0.9.7, which the menu filters out: it uses the shipping version now.
+
+## 2026-12-30: Rogue body holes and arm blending (offline checks, then hand play)
+
+Observations (`tools/model/rogue_check.py` on the cooked meshes, pictures in `local/model-polish/`)
+- Skinned body: 242 open edges per variant outside the flat face decals (mask's neck, trouser ends, boot seams, a jacket
+  hole, buckle details). Seated and crouched, the trousers came through the jacket's hem: the two had different hip weights.
+- `tools/model/fix_rogue.py` (run by build_rogue.ps1 after bind_rogue.py): 0 open edges, one hip weighting for trousers and
+  hem, crotch shared between both thighs. No Blender or UE needed.
+- survivor.lua: skinned arms now blend 0.25 s between the game's animation, driving, holding and gestures (they snapped);
+  `tools/test-arm-blend.lua`.
+- `tools/pak/pak.py repack` replaces entries of an existing pak without UnrealPak (full directory index only, no path hash
+  index, which IPlatformFilePak.cpp supports).
+- Hand play the same day: the game mounts the repacked pak, both variants load (68 bones), no `PT|error` on host or guest; the owner looked
+  at them on two local clients and found them alright. Which poses were tried is not recorded.

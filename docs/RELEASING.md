@@ -61,7 +61,9 @@ its `CustomGameConfigs` names ~57 other games and got the upload reported. `pack
 `PacificTogether.pak` must be installed in `Paks/~mods`: without a `_P` suffix it overrides the stock files only because `~mods` sorts
 before `pakchunk*` (UE 4.27.2 `IPlatformFilePak.cpp`); another mod's `_P` pak wins over it. In 0.9.8.4 it is `PT_Coop_P.pak` from
 Everelsu's v0.9.8.3 release, renamed, SHA-256
-`55ac41e777ab9b224040894348654273fa3ef9f70400501538acab3e483d4653`. Rebuilding it needs UnrealPak and `local/navbuild/cabin.json`
+`55ac41e777ab9b224040894348654273fa3ef9f70400501538acab3e483d4653`. After 0.9.8.4 its four `SK_Rogue*` files were replaced with
+`tools/pak/pak.py repack` (cooked files in git), SHA-256 `4aea3370b6ce5f9b71f6351a8de775842dd67010e60384a962cb0061de31d934`.
+Rebuilding all of it needs UnrealPak and `local/navbuild/cabin.json`
 (from Everelsu). On 2026-12-30 every file in it matched a rebuild from the stock game or the cooked files in git, except
 `SM_PlayerCar_Interior_01`, which needs that JSON.
 

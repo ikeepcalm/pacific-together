@@ -2,12 +2,15 @@
 
   python -I tools/pak/pak.py list <pak> [glob]              one line per file: size, compressed size, path
   python -I tools/pak/pak.py extract <pak> <out> <glob>...  files matching any glob into <out>/<path>
+  python -I tools/pak/pak.py repack <in> <out> <dir>         <in> with the entries found under <dir> (laid out from the
+                                                             mount point) replaced by those files; all else copied as is
   python -I tools/pak/pak.py selftest                       builds a small pak in memory and reads it back
 
 Paths are mount point + file path with the leading "../../../" dropped, e.g. PenDriverPro/Content/Gameplay/X.uasset.
 Research only: extracted files stay in local/ (git-ignored), never in git.
 """
 import fnmatch
+import hashlib
 import io
 import os
 import struct
@@ -124,6 +127,79 @@ class Pak:
         return data
 
 
+def _fstr(s):
+    b = s.encode("latin-1") + b"\0"
+    return struct.pack("<i", len(b)) + b
+
+
+def _record(at, data, method):
+    """FPakEntry (v11, unencrypted) and the stored bytes; block offsets are relative to the entry"""
+    stored, blocks, block = data, b"", 0
+    if method:
+        block = 65536
+        chunks = [zlib.compress(data[k:k + block]) for k in range(0, len(data), block)]
+        stored, cur = b"".join(chunks), 53 + 4 + 16 * len(chunks)
+        blocks = struct.pack("<i", len(chunks))
+        for c in chunks:
+            blocks += struct.pack("<qq", cur, cur + len(c))
+            cur += len(c)
+    head = struct.pack("<qqqI", at, len(stored), len(data), method) + hashlib.sha1(stored).digest() + blocks
+    return head + struct.pack("<BI", 0, block), stored
+
+
+def repack(src, out, folder):
+    """A copy of <src> with the files under <folder> in place of the entries of the same path; returns their paths."""
+    pak = Pak(src)
+    mount = pak.mount.rstrip("/") + "/"
+    new = {}
+    for root, _, names in os.walk(folder):
+        for n in names:
+            f = os.path.join(root, n)
+            new[mount + os.path.relpath(f, folder).replace(os.sep, "/")] = f
+    missing = set(new) - {e.path for e in pak.entries}
+    if missing:
+        pak.f.close()
+        raise ValueError("not in the pak: " + ", ".join(sorted(missing)))
+    body, records, dirs = io.BytesIO(), [], {}
+    for i, e in enumerate(pak.entries):
+        at = body.tell()
+        if e.path in new:
+            with open(new[e.path], "rb") as f: data = f.read()
+            method = pak.methods.index("Zlib")
+            record, stored = _record(at, data, method)
+            body.write(_record(0, data, method)[0] + stored)
+        else:  # the header in front of the data does not depend on the position: copy both as they are
+            pak.f.seek(e.offset)
+            h = R(pak.f.read(53 + 4 + 16 * 4096))
+            h.take(24)
+            method = h.u32()
+            h.take(20)
+            if method: h.take(16 * h.i32())
+            length = h.p + 5
+            pak.f.seek(e.offset)
+            raw = pak.f.read(length + e.size)
+            body.write(raw)
+            record = struct.pack("<q", at) + raw[8:length]
+        records.append(record)
+        d, _, name = e.path[len(mount):].rpartition("/")
+        dirs.setdefault(d + "/", []).append((name, -len(records)))
+    directory = struct.pack("<i", len(dirs)) + b"".join(
+        _fstr(k) + struct.pack("<i", len(v)) + b"".join(_fstr(n) + struct.pack("<i", a) for n, a in v)
+        for k, v in dirs.items())
+    doff = body.tell()
+    body.write(directory)
+    index = _fstr("../../../" + mount) + struct.pack("<i", len(records)) + bytes(8)
+    index += struct.pack("<iiqq", 0, 1, doff, len(directory)) + hashlib.sha1(directory).digest()
+    index += struct.pack("<ii", 0, len(records)) + b"".join(records)  # no encoded entries
+    ioff = body.tell()
+    body.write(index)
+    body.write(bytes(17) + struct.pack("<Iiqq", MAGIC, 11, ioff, len(index)) + hashlib.sha1(index).digest())
+    body.write(b"".join(m.encode().ljust(32, b"\0") for m in pak.methods[1:]))
+    pak.f.close()
+    with open(out, "wb") as f: f.write(body.getvalue())
+    return sorted(new)
+
+
 def _selftest():
     import tempfile
     files = {"PenDriverPro/Content/A.uasset": b"stored " * 10, "PenDriverPro/Content/Sub/B.uexp": os.urandom(3000) + b"z" * 70000}
@@ -167,6 +243,14 @@ def _selftest():
         pak = Pak(p)
         got = {e.path: pak.read(e) for e in pak.entries}
         pak.f.close()
+        os.makedirs(os.path.join(t, "new", "Content", "Sub"))
+        with open(os.path.join(t, "new", "Content", "Sub", "B.uexp"), "wb") as f: f.write(b"changed " * 20000)
+        q = os.path.join(t, "q.pak")
+        repack(p, q, os.path.join(t, "new"))
+        pak = Pak(q)
+        again = {e.path: pak.read(e) for e in pak.entries}
+        pak.f.close()
+        assert again == dict(got, **{"PenDriverPro/Content/Sub/B.uexp": b"changed " * 20000}), sorted(again)
     want = dict(files, **{"PenDriverPro/Content/C.uasset": files["PenDriverPro/Content/A.uasset"]})
     assert got == want, sorted(got)
     print("selftest ok: %d files" % len(got))
@@ -174,6 +258,9 @@ def _selftest():
 
 def main(a):
     if a[:1] == ["selftest"]: return _selftest()
+    if a[:1] == ["repack"] and len(a) == 4:
+        if os.path.abspath(a[1]) == os.path.abspath(a[2]): sys.exit("write the new pak to another file")
+        return print("%d file(s) replaced in %s" % (len(repack(*a[1:])), a[2]))
     if len(a) < 2 or a[0] not in ("list", "extract"): sys.exit(__doc__)
     pak = Pak(a[1])
     if a[0] == "list":

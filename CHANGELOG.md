@@ -13,6 +13,7 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ### Changed
 
+- **Player models:** holes in the body are closed, trousers no longer poke through the jacket, and arms move smoothly between poses.
 - "Choose save slot" is now **Host a solo save**, and the save list says that co-op progress is written to the save you pick.
 
 ## [0.9.8.4] - 2026-12-30 (preview, not tested)

@@ -106,6 +106,7 @@ local GESTURE_BLEND = 0.22 -- s ease in/out
 -- only ~35 cm above its floor: shins hanging down went through it (hand play 2026-10-31)
 local THIGH_UP, KNEE_BACK = 95, 35
 local SIT_TIME = 0.5 -- s for the fold and the unfold
+local ARM_BLEND = 0.25 -- s for a skinned arm to move between the game's animation, driving, holding and gestures
 local function build()
     local data = require("survivor_mesh")
     built = {}
@@ -492,8 +493,9 @@ end
 
 local function poseGesture(b, kind, elapsed)
     local u = 1
-    if elapsed < GESTURE_BLEND then u = elapsed / GESTURE_BLEND
-    elseif elapsed > GESTURE_TIME - GESTURE_BLEND then u = math.max(0, (GESTURE_TIME - elapsed) / GESTURE_BLEND) end
+    -- the skinned body blends whole poses (armBlend); a ramp here would pull its arm through the reference A-pose
+    if not b.skin and elapsed < GESTURE_BLEND then u = elapsed / GESTURE_BLEND
+    elseif not b.skin and elapsed > GESTURE_TIME - GESTURE_BLEND then u = math.max(0, (GESTURE_TIME - elapsed) / GESTURE_BLEND) end
     u = u * u * (3 - 2 * u)
     local shR, elR
     if kind == "wave" then
@@ -802,6 +804,49 @@ local function holdTool(b)
     return true
 end
 
+-- Blending of the skinned arms: rotations only, so the upper arm and forearm keep their lengths on the way.
+local ARM_CHAIN = { _l = { "upperarm_l", "lowerarm_l", "hand_l" }, _r = { "upperarm_r", "lowerarm_r", "hand_r" } }
+local function armRead(skin, side)
+    local out = {}
+    for i, name in ipairs(ARM_CHAIN[side]) do
+        local q = skin:GetBoneTransformByName(FName(name), 1).Rotation
+        out[i] = { X = q.X, Y = q.Y, Z = q.Z, W = q.W }
+    end
+    return out
+end
+local function armMix(skin, side, from, k)
+    local to = armRead(skin, side)
+    for i, name in ipairs(ARM_CHAIN[side]) do
+        local a, c = from[i], to[i]
+        local u, w = 1 - k, (a.X * c.X + a.Y * c.Y + a.Z * c.Z + a.W * c.W) < 0 and -k or k
+        local x, y, z, r = u * a.X + w * c.X, u * a.Y + w * c.Y, u * a.Z + w * c.Z, u * a.W + w * c.W
+        local n = 1 / math.sqrt(x * x + y * y + z * z + r * r)
+        local at = skin:GetBoneTransformByName(FName(name), 1).Translation -- follows the parent already turned
+        skin:SetBoneTransformByName(FName(name), { Translation = { X = at.X, Y = at.Y, Z = at.Z },
+            Rotation = { X = x * n, Y = y * n, Z = z * n, W = r * n }, Scale3D = ID.Scale3D }, 1)
+    end
+end
+-- call before posing (the skin holds the game's animation): notes what poses each arm and where it starts from
+local function armStart(b, side, now)
+    local holding = b.hold and b.sit == 0 and "hold" .. b.hold
+    local key = side == "_r" and b.gest and "gest" .. b.gest.t0 or b.drv and "drive"
+        or not b.gest and holding or nil
+    local st = b.arm[side]
+    if key ~= st.key then
+        st.from = st.last or armRead(b.skin, side)
+        st.key, st.at = key, now
+    end
+end
+-- call after posing
+local function armBlend(b, side, now)
+    local st = b.arm[side]
+    if st.from then
+        local k = (now - st.at) / ARM_BLEND
+        if k < 1 then armMix(b.skin, side, st.from, k * k * (3 - 2 * k)) else st.from = nil end
+    end
+    st.last = (st.key or st.from) and armRead(b.skin, side) or nil
+end
+
 -- Real camera aim replication (fixes ALS +-70 deg Turn-in-Place yaw lag on remote players!):
 -- UE4 replicates ActorRotation.Yaw (feet/capsule) and RemoteViewPitch, NOT ControlRotation.Yaw.
 -- Broadcasting the player's real camera yaw & pitch lets the remote Rogue body, head, hands, and flashlight
@@ -898,6 +943,9 @@ updateSkin = function(b, now)
         end
     end
     if b.gest and now-b.gest.t0>=GESTURE_TIME then b.gest=nil end
+    b.arm = b.arm or { _l = {}, _r = {} }
+    armStart(b, "_l", now)
+    armStart(b, "_r", now)
     if b.drv or b.gest or (b.hold and b.sit == 0) then
         b.turns = {}
         if b.drv then
@@ -922,7 +970,17 @@ updateSkin = function(b, now)
                 bendPair(skin,"spine_03",u,f,b.turns[u],b.turns[f])
             end
         end
+        if b.gest and b.gest.kind == "wave" then -- the hand trails the forearm's swing
+            local hand = FName("hand_r")
+            local t = skin:GetBoneTransformByName(hand, 1)
+            local q = qmul(axisQ({ 0, 1, 0 }, 16 * math.cos((now - b.gest.t0) * 11)),
+                { X = t.Rotation.X, Y = t.Rotation.Y, Z = t.Rotation.Z, W = t.Rotation.W })
+            skin:SetBoneTransformByName(hand, { Translation = { X = t.Translation.X, Y = t.Translation.Y, Z = t.Translation.Z },
+                Rotation = q, Scale3D = ID.Scale3D }, 1)
+        end
     end
+    armBlend(b, "_l", now)
+    armBlend(b, "_r", now)
 end
 
 local moving = {} -- character full name -> body while its legs fold or unfold

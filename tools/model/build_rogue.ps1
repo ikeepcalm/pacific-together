@@ -27,3 +27,5 @@ $paths=($assets | ForEach-Object { "/Game/PacificTogether/Players/$_" }) -join '
 if ($LASTEXITCODE) {throw 'Rogue cooking failed'}
 & $Python "$PSScriptRoot/bind_rogue.py" $GamePak
 if ($LASTEXITCODE) {throw 'Rogue reference skeleton validation failed'}
+& $Python "$PSScriptRoot/fix_rogue.py"
+if ($LASTEXITCODE) {throw 'Rogue hole fix failed'}
