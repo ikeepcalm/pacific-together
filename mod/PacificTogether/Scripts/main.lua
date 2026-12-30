@@ -1,9 +1,17 @@
--- Add organized feature subfolders to Lua search path so every require("...") works cleanly without changing imports.
+-- Feature subfolders come before UE4SS's own searcher: it looks in flat Scripts/ first, so files left there by 0.9.7 and older
+-- (a zip unpacked over an old install) replaced half of the modules (0.9.8.4 booted as 0.9.3.2, 2026-12-30).
 do
     local dir = (debug.getinfo(1, "S").source or ""):match("^@?(.*[/\\])") or ""
+    local path = {}
     for _, sub in ipairs({ "core", "vehicle", "player", "inventory", "stations", "world", "anomalies", "ui" }) do
-        package.path = dir .. sub .. "/?.lua;" .. package.path
+        path[#path + 1] = dir .. sub .. "/?.lua"
     end
+    path = table.concat(path, ";")
+    package.path = path .. ";" .. package.path
+    table.insert(package.searchers, 1, function(name)
+        local file = package.searchpath(name, path)
+        if file then return assert(loadfile(file)), file end
+    end)
 end
 
 local UEHelpers = require("UEHelpers")

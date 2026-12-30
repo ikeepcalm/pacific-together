@@ -1761,3 +1761,16 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
 - "Other game files" in the Nexus comments = UE4SS zDEV's `CustomGameConfigs` (derived from the listing; the comment names no files).
   Packages now use the regular 1181 build, same dwmapi.dll and UE4SS.dll.
 - `.github/workflows/release.yml` (from the fork) cannot work here: its UE4SS URL is gone and the pak needs UnrealPak.
+
+## 2026-12-30: Multiplayer screen after an update over 0.9.3.2 (owner's real install)
+
+- Observed: DLL 0.9.8.4 with `PT|boot version=0.9.3.2`; 52 flat `Scripts/*.lua` from old versions beside the new subfolders. UE4SS's own
+  `package.searchers[1]` (LuaMod.cpp, custom_module_searcher) looks in flat `Scripts/` before `package.path`, so they won. Connect, Save and
+  Choose save slot raised `setNickname`/`lobbySettings` nil errors on every press; the toggles never refreshed their labels.
+- Fix: main.lua puts a subfolder searcher first. Proof: a flat 0.9.7 common.lua in the test copy, boot still 0.9.8.4.
+- Mouse clicks (WM_LBUTTONDOWN posted to the test window): Connect, Save, Players, Choose save slot, the lobby panel's Players and a LAN row
+  all fire through the OnMouseButtonDown hook, on the first and second main-menu visit. Not tried with a real mouse.
+- `UMG_SaveLoad_Menu.FluffRight` is no Blueprint variable: found by its WidgetTree path now. An existing save (slot 7) then hosts as listen.
+- The 1-2 minute start was the game's own shader cache, not the pak: "Disk cache is stale", 6759 + 252 PSOs rebuilt in 58 s before the
+  first UE4SS object. The game then crashed on exit (crash marker: old 0.9.3.2 Lua), cause not known.
+- menunative advertised protocol 11 / 0.9.7, which the menu filters out: it uses the shipping version now.

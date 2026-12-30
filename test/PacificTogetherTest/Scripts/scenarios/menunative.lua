@@ -1,5 +1,7 @@
 return function(T)
     local menu
+    -- the menu lists only games of its own version
+    local common=dofile("ue4ss/Mods/PacificTogether/Scripts/core/common.lua")
     local entry = {
         check="multiplayer_below_play",timeout=30,cond=function()
             menu=T.first("UMG_MainMenu_C")
@@ -67,7 +69,7 @@ return function(T)
         {wait=1},
         {run=function() T.console("Shot showui") end},
         {check="lan_row_in_booklet",timeout=10,cond=function()
-            PTNative_LanAdvertise("0123456789abcdef|16771|11|0.9.7|1|3|Test garage")
+            PTNative_LanAdvertise(string.format("0123456789abcdef|16771|%s|%s|1|3|Test garage",common.PROTOCOL_VERSION,common.MOD_VERSION))
             for _, row in ipairs(FindAllOf("WBP_LobbyRow_C") or {}) do
                 if row:IsValid() and row:IsVisible() and row.PTJoinSlot:GetChildAt(0):IsVisible()
                     and row.PTLanRowTxt:GetText():ToString():find("Test garage",1,true) then

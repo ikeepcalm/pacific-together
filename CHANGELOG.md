@@ -5,6 +5,16 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+### Fixed
+
+- **Updating by unzipping over an older version works.** Script files left by 0.9.7 and older were loaded instead of the new ones, so
+  0.9.8.4 ran half as an old version and most Multiplayer buttons did nothing.
+- **The CO-OP LOBBY panel shows in the save list** when you host. It never appeared before.
+
+### Changed
+
+- "Choose save slot" is now **Host a solo save**, and the save list says that co-op progress is written to the save you pick.
+
 ## [0.9.8.4] - 2026-12-30 (preview, not tested)
 
 Network protocol **14**. The host and all guests need this same version (a 0.9.8.3 player cannot join).

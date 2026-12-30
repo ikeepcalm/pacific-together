@@ -11,7 +11,8 @@ local T = lang.t
 local log = common.log
 
 local M = {}
-if os.getenv("PT_MUTATE") == "nocoopmenu" or (os.getenv("PT_SCENARIO") and os.getenv("PT_SCENARIO") ~= "menunative") then return M end
+local scenario = os.getenv("PT_SCENARIO")
+if os.getenv("PT_MUTATE") == "nocoopmenu" or (scenario and scenario ~= "menunative" and scenario ~= "repl") then return M end
 
 local MENU_MAP = "RB_MainMenu"
 local Z = 10050
@@ -421,7 +422,8 @@ local function syncSaveCoopPanel(pc)
         if valid(savePanel) then detachSavePanel() end
         return
     end
-    local fluff = saveMenu.FluffRight
+    -- in the widget tree but not a variable of the menu, so saveMenu.FluffRight is always invalid
+    local fluff = StaticFindObject(saveMenu:GetFullName():match("%s(.+)$") .. ".WidgetTree.FluffRight")
     if not valid(fluff) then return end
     if valid(savePanel) and valid(saveFluff) and saveFluff:GetAddress() == fluff:GetAddress() then return end
 
