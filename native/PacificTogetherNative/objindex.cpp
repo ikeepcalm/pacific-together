@@ -71,6 +71,8 @@ class CreateListener final : public FUObjectCreateListener
     void OnUObjectArrayShutdown() override
     {
         g_shutdown.store(true, std::memory_order_relaxed);
+        // the engine aborts the exit ("All UObject delete listeners should be unregistered") if a listener stays
+        FUObjectArray::RemoveUObjectCreateListener(this);
     }
 };
 
@@ -94,6 +96,7 @@ class DeleteListener final : public FUObjectDeleteListener
     void OnUObjectArrayShutdown() override
     {
         g_shutdown.store(true, std::memory_order_relaxed);
+        FUObjectArray::RemoveUObjectDeleteListener(this);
     }
 };
 

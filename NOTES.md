@@ -1788,3 +1788,11 @@ Observations (`tools/model/rogue_check.py` on the cooked meshes, pictures in `lo
   index, which IPlatformFilePak.cpp supports).
 - Hand play the same day: the game mounts the repacked pak, both variants load (68 bones), no `PT|error` on host or guest; the owner looked
   at them on two local clients and found them alright. Which poses were tried is not recorded.
+
+## 2026-12-30: crash on quit fixed (0.9.8.5)
+
+- Observed: both local clients, closed by hand on 0.9.8.4, ended in "Fatal error: All UObject delete listeners should be unregistered when
+  shutting down the UObject array" (client1 then hung for 60 s). `objindex.cpp` (from the fork) kept its create and delete listeners.
+- Fix: each removes itself in `OnUObjectArrayShutdown`, as UE4SS's own do. Same garage pair, both windows closed with WM_CLOSE: no critical
+  error, no crash folder, log ends in "Exiting." Not tried: quitting from the main menu or from a zone.
+- Unknown: the owner's real-install crash on exit the same day was an access violation (0x0) with old 0.9.3.2 Lua mixed in, not this message.

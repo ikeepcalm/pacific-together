@@ -1,4 +1,4 @@
-Pacific Together 0.9.8.4 - co-op for Pacific Drive (Nexus / Vortex package)
+Pacific Together 0.9.8.5 - co-op for Pacific Drive (Nexus / Vortex package)
 ====================================================================
 
 Needs Pacific Drive v1.15.0 on Steam (build 21896301). Every player in the lobby needs this same version.
@@ -6,8 +6,7 @@ Needs Pacific Drive v1.15.0 on Steam (build 21896301). Every player in the lobby
 Install
 - Vortex: install this zip for Pacific Drive.
 - By hand: close the game and extract the PenDriverPro folder into your Pacific Drive folder, merging with the one there.
-- Updating: first delete PenDriverPro\Binaries\Win64\ue4ss\Mods\PacificTogether\Scripts and, if you have them,
-  PT_Coop_P.pak and PT_Multiplayer_P.pak in PenDriverPro\Content\Paks\~mods.
+- Updating: extract over the old version. If you have them, delete PT_Coop_P.pak and PT_Multiplayer_P.pak in PenDriverPro\Content\Paks\~mods.
 Back up %LOCALAPPDATA%\PenDriverPro\Saved first: this package has no installer that does it for you.
 
 What is inside

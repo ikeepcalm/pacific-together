@@ -1,6 +1,6 @@
 # Releases
 
-Current preview: **0.9.8.4**, protocol **14** (2026-12-30). Version constants live in
+Current preview: **0.9.8.5**, protocol **14** (2026-12-30). Version constants live in
 `mod/PacificTogether/Scripts/core/common.lua`; the native runtime version is `NATIVE_VERSION` in `dllmain.cpp`.
 `ModVersion` in the same file must match. Changes go in
 [../CHANGELOG.md](../CHANGELOG.md).

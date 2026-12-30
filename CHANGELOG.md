@@ -5,8 +5,14 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+## [0.9.8.5] - 2026-12-30 (preview)
+
+Network protocol **14**. The host and all guests need this same version (a 0.9.8.4 player cannot join).
+Supports Pacific Drive v1.15.0 (Steam build 21896301).
+
 ### Fixed
 
+- **No more crash when you quit:** the game aborted while shutting down, in builds since 0.9.8.
 - **Updating by unzipping over an older version works.** Script files left by 0.9.7 and older were loaded instead of the new ones, so
   0.9.8.4 ran half as an old version and most Multiplayer buttons did nothing.
 - **The CO-OP LOBBY panel shows in the save list** when you host. It never appeared before.

@@ -17,7 +17,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("Pacific Together Installer")]
 [assembly: System.Reflection.AssemblyProduct("Pacific Together")]
 [assembly: System.Reflection.AssemblyDescription("ARDA Co-op Deployment Terminal for Pacific Drive")]
-[assembly: System.Reflection.AssemblyVersion("0.9.8.4")]
+[assembly: System.Reflection.AssemblyVersion("0.9.8.5")]
 
 static class Pal
 {
@@ -514,7 +514,7 @@ class App : Form
     {
         var stamp = Stamp(Path.Combine(BaseDir, "game"));
         var version = Regex.Match(stamp, @"^PacificTogether-([\d.]+)");
-        return version.Success ? "v" + version.Groups[1].Value : "v0.9.8.4";
+        return version.Success ? "v" + version.Groups[1].Value : "v0.9.8.5";
     }
 
     string GameRoot()
