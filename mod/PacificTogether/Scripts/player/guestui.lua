@@ -154,11 +154,11 @@ LoopInGameThreadWithDelay(100, function()
 end)
 
 -- unstick -------------------------------------------------------------------------------------------------------------------
+-- the guest's unstick key is bound in vehicle/car.lua (F8 by default, configurable in the installer); "ptunstick" runs the same request
 local function unstick()
     local car = package.loaded["car"]
     if guest() and car and car.unstick then car.unstick() end
 end
-common.onKey("End", unstick)
 pcall(RegisterConsoleCommandHandler, "ptunstick", function() unstick() return true end)
 
 return M

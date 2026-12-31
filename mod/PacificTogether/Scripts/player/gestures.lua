@@ -7,6 +7,8 @@ local net = require("net")
 local safety = require("safety")
 local overlay = require("overlay")
 local survivor = require("survivor")
+local lang = require("lang")
+local T = lang.t
 local log = common.log
 
 local M = {}
@@ -14,10 +16,15 @@ local OFF = os.getenv("PT_MUTATE") == "nogestures"
 local COOLDOWN = 1.6
 local lastSent = -10
 
-local LABEL = {
-    wave = "%s waves",
-    come = "%s: Come here!",
-    point = "%s points",
+local LABEL_KEY = {
+    wave = "gestures.wave",
+    come = "gestures.come",
+    point = "gestures.point",
+}
+local SELF_KEY = {
+    wave = "gestures.self_wave",
+    come = "gestures.self_come",
+    point = "gestures.self_point",
 }
 
 local function valid(o)
@@ -61,14 +68,14 @@ end
 local function onGesture(_, data, from)
     if OFF or not safety.active() then return end
     local kind, silent = data:match("^([^|]+)|?(.*)$")
-    if not LABEL[kind] then return end
+    if not LABEL_KEY[kind] then return end
     local c = findCharById(from)
     if valid(c) then
         survivor.gesture(c, kind)
         log("PT|gesture recv from=%s kind=%s", tostring(from), kind)
     end
     if silent ~= "1" then
-        overlay.post(string.format(LABEL[kind], nameOfId(from, c)), 2.5)
+        overlay.post(T(LABEL_KEY[kind], nameOfId(from, c)), 2.5)
     end
 end
 
@@ -77,7 +84,7 @@ net.share("g.gesture", onGesture, true)
 -- Trigger a gesture locally and broadcast it to teammates. silent=true skips the toast (used by ping.lua).
 function M.trigger(kind, silent)
     if OFF or not safety.active() then return false end
-    if not LABEL[kind] then return false end
+    if not LABEL_KEY[kind] then return false end
     local mode = common.netMode()
     if mode ~= "listen" and mode ~= "client" then return false end
     local h = package.loaded.health
@@ -88,8 +95,7 @@ function M.trigger(kind, silent)
     net.send("g.gesture", kind .. (silent and "|1" or ""))
     log("PT|gesture send kind=%s silent=%s", kind, tostring(silent == true))
     if not silent then
-        local selfMsg = kind == "wave" and "Waving..." or (kind == "come" and "Beckoning: Come here!" or "Pointing...")
-        overlay.post(selfMsg, 1.8)
+        overlay.post(T(SELF_KEY[kind]), 1.8)
     end
     return true
 end
@@ -106,10 +112,10 @@ LoopInGameThreadWithDelay(50, function()
 end)
 
 if not OFF then
-    common.onKey("J", function() pending = "wave" end)
-    common.onKey("K", function() pending = "come" end)
-    common.onKey("L", function() pending = "point" end)
-    log("PT|gestures keys bound J=wave K=come L=point")
+    common.onKeybind("gesture_wave", function() pending = "wave" end)
+    common.onKeybind("gesture_come", function() pending = "come" end)
+    common.onKeybind("gesture_point", function() pending = "point" end)
+    log("PT|gestures keys bound %s=wave %s=come %s=point", common.keybindLabel("gesture_wave"), common.keybindLabel("gesture_come"), common.keybindLabel("gesture_point"))
 end
 
 return M

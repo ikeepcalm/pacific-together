@@ -2249,7 +2249,7 @@ require("car_drive")({
 })
 
 local unstickWanted = false
-common.onKey("F8", function() unstickWanted = true end)
+common.onKeybind("unstick", function() unstickWanted = true end)
 local function unstick()
     local pc = localPC()
     local me = pc and pc.Pawn

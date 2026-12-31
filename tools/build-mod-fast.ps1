@@ -19,6 +19,14 @@ $src = "$root\native\PacificTogetherNative"
 if (-not $Out) { $Out = "$root\mod\PacificTogetherNative\dlls\main.dll" }
 $Out = [IO.Path]::GetFullPath($Out)
 $tgt = 'PacificTogetherNative'
+if (-not (Test-Path "$MainBuild\build.ninja") -and -not $PSBoundParameters.ContainsKey('MainBuild')) {
+    $gitCommon = git -C $root rev-parse --git-common-dir 2>$null
+    if ($LASTEXITCODE -eq 0 -and $gitCommon) {
+        $commonFull = if ([IO.Path]::IsPathRooted($gitCommon)) { $gitCommon } else { [IO.Path]::GetFullPath((Join-Path $root $gitCommon)) }
+        $fallback = Join-Path (Split-Path $commonFull) 'native\build'
+        if (Test-Path "$fallback\build.ninja") { $MainBuild = $fallback }
+    }
+}
 $mainRoot = (Resolve-Path "$MainBuild\..\..").Path
 
 if (-not (Test-Path "$MainBuild\build.ninja") -or -not (Test-Path "$MainBuild\Game__Shipping__Win64\lib\UE4SS.lib")) {
@@ -50,7 +58,16 @@ if ($inc) { Die "CMakeLists adds include dirs ($($inc -join ', ')). Use tools\bu
 $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vsw -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { Die 'Visual Studio Build Tools not found' }
-$ninja = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+# ninja comes from whichever generator configured the main build; the VS-bundled copy is not always installed
+$ninja = $null
+$cache = "$MainBuild\CMakeCache.txt"
+if (Test-Path $cache) {
+    $m = Select-String -Path $cache -Pattern '^CMAKE_MAKE_PROGRAM:FILEPATH=(.+)$' | Select-Object -First 1
+    if ($m) { $ninja = $m.Matches[0].Groups[1].Value.Trim() }
+}
+if (-not $ninja -or -not (Test-Path $ninja)) { $ninja = (Get-Command ninja -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+if (-not $ninja -or -not (Test-Path $ninja)) { $ninja = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe" }
+if (-not (Test-Path $ninja)) { Die "ninja not found (looked at $MainBuild\CMakeCache.txt, PATH and $vs)" }
 
 # template commands from the main build
 $objRel = "$tgt\CMakeFiles\$tgt.dir\dllmain.cpp.obj"

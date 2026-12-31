@@ -17,6 +17,8 @@ local SLOW = os.getenv("PT_MUTATE") == "slowdeath" -- the old threshold (1.01): 
 local M = { DEAD_MS = 3000, FALLBACK_MS = 8000, STALE = 8, DOWN_S = 60, REVIVE_S = 5.0, REVIVE_REACH = 350 }
 local NO_DOWN = os.getenv("PT_MUTATE") == "nodown" or os.getenv("PT_SCENARIO") ~= nil -- keep legacy test scenarios on direct death
 local ov = require("overlay")
+local lang = require("lang")
+local T = lang.t
 
 local function valid(o) return o ~= nil and o:IsValid() and not o:HasAnyInternalFlags(EInternalObjectFlags.PendingKill) end
 
@@ -88,7 +90,7 @@ local function standUp(share, by)
     end
     broadcastDown(false, 0)
     ov.hint(nil)
-    if by then ov.post(ov.nameOf(by) .. " revived you!", "good", "down") end
+    if by then ov.post(T("health.revived_by", ov.nameOf(by)), "good", "down") end
     log("PT|health revived from down (share=%.2f)", share or 0.25)
 end
 
@@ -102,7 +104,7 @@ local function enterDown(why)
         if valid(cam) then pcall(function() cam:StartCameraFade(0, 0.45, 0.6, { R = 0.25, G = 0, B = 0, A = 1 }, false, true) end) end
     end
     broadcastDown(true, M.DOWN_S)
-    ov.post(string.format("You are DOWN (%ds)! Wait for revival or hold [R] to give up", M.DOWN_S), "warn", "down")
+    ov.post(T("health.downed", M.DOWN_S, common.keybindLabel("giveup")), "warn", "down")
     log("PT|health entered downed state (%s)", tostring(why))
 end
 
@@ -170,7 +172,7 @@ local function hostBleedOut(teamWipe)
         end
     end
     if h then h:Adjust(manager, math.max(0, h.Maximum * 0.30 - h.Current)) end
-    ov.post("You bled out and recovered by the car (30% HP)", "warn", "down")
+    ov.post(T("health.bled_out"), "warn", "down")
     log("PT|health host bled out -> recovered by car")
 end
 
@@ -186,7 +188,7 @@ net.share("g.health.down", function(_, data, from)
     o.down, o.left, o.t = on == "1", tonumber(left) or 0, os.time()
     others[from] = o
     if o.down and not wasDown then
-        ov.post(ov.nameOf(from) .. " is DOWN! Hold [E] near them to revive", "warn", "down." .. tostring(from))
+        ov.post(T("health.peer_down", ov.nameOf(from), common.keybindLabel("revive")), "warn", "down." .. tostring(from))
         log("PT|health peer %s is DOWN", tostring(from))
     elseif not o.down and wasDown then
         log("PT|health peer %s is back up", tostring(from))
@@ -299,9 +301,20 @@ local function consumeMedkit()
     return false
 end
 
--- Fast 50 ms loop for Downed countdown, [R] give-up hold, and holding [E] to revive a downed partner
-local KEY_E = { KeyName = FName("E") }
-local KEY_R = { KeyName = FName("R") }
+-- Fast 50 ms loop for Downed countdown, give-up hold, and holding revive key to revive a downed partner
+local REVIVE_KEY_NAME = common.keybindLabel("revive")
+local GIVEUP_KEY_NAME = common.keybindLabel("giveup")
+local KEY_REVIVE_LIST, KEY_GIVEUP_LIST = {}, {}
+for _, k in ipairs(common.keybinds("revive")) do KEY_REVIVE_LIST[#KEY_REVIVE_LIST + 1] = { KeyName = FName(k) } end
+for _, k in ipairs(common.keybinds("giveup")) do KEY_GIVEUP_LIST[#KEY_GIVEUP_LIST + 1] = { KeyName = FName(k) } end
+local function anyKeyDown(pc, list)
+    for _, key in ipairs(list) do
+        local down = false
+        pcall(function() down = pc:IsInputKeyDown(key) == true end)
+        if down then return true end
+    end
+    return false
+end
 local revTargetId, revHold, revTickAt = nil, 0, os.clock()
 LoopInGameThreadWithDelay(50, function()
     local now = os.clock()
@@ -315,14 +328,13 @@ LoopInGameThreadWithDelay(50, function()
     if not pc then return end
     if downed then
         local left = downUntil - now
-        local rDown = false
-        pcall(function() rDown = pc:IsInputKeyDown(KEY_R) == true end)
+        local rDown = anyKeyDown(pc, KEY_GIVEUP_LIST)
         if rDown then
             giveUpHeld = giveUpHeld + dt
-            ov.hint(string.format("Giving up... %d%% (DOWN %ds)", math.min(100, math.floor(giveUpHeld / 2.0 * 100)), math.max(0, math.ceil(left))))
+            ov.hint(T("health.giving_up", math.min(100, math.floor(giveUpHeld / 2.0 * 100)), math.max(0, math.ceil(left))))
         else
             giveUpHeld = 0
-            ov.hint(string.format("DOWN (%ds) — waiting for partner | Hold [R] to give up", math.max(0, math.ceil(left))))
+            ov.hint(T("health.down_hint", math.max(0, math.ceil(left)), GIVEUP_KEY_NAME))
         end
         if now - downReportAt >= 1.0 then
             downReportAt = now
@@ -357,26 +369,25 @@ LoopInGameThreadWithDelay(50, function()
         if revTargetId then revTargetId, revHold = nil, 0; ov.hint(nil) end
         return
     end
-    local eDown = false
-    pcall(function() eDown = pc:IsInputKeyDown(KEY_E) == true end)
+    local eDown = anyKeyDown(pc, KEY_REVIVE_LIST)
     if eDown then
         if revTargetId ~= bestId then revTargetId, revHold = bestId, 0 end
         revHold = revHold + dt
         local pct = math.min(100, math.floor(revHold / M.REVIVE_S * 100))
-        ov.hint(string.format("Reviving %s... %d%%", ov.nameOf(bestChar), pct))
+        ov.hint(T("health.reviving", ov.nameOf(bestChar), pct))
         if revHold >= M.REVIVE_S then
             local usedKit = consumeMedkit()
             local share = usedKit and 0.60 or 0.20
             net.sendTo(bestId, "g.health.revived", string.format("%.2f", share))
             if others[bestId] then others[bestId].down = false end
-            ov.post(string.format("Revived %s (%d%% HP%s)", ov.nameOf(bestChar), math.floor(share * 100), usedKit and ", used medkit" or ""), "good", "down")
+            ov.post(T("health.revived_peer", ov.nameOf(bestChar), math.floor(share * 100), usedKit and T("health.used_medkit") or ""), "good", "down")
             log("PT|health revived peer %s share=%.2f medkit=%s", tostring(bestId), share, tostring(usedKit))
             revTargetId, revHold = nil, 0
             ov.hint(nil)
         end
     else
         revTargetId, revHold = bestId, 0
-        ov.hint(string.format("[Hold E] Revive %s (5s)", ov.nameOf(bestChar)))
+        ov.hint(T("health.revive_hint", REVIVE_KEY_NAME, ov.nameOf(bestChar)))
     end
 end)
 

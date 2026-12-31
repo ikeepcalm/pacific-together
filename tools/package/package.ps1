@@ -54,7 +54,7 @@ $ini = "$game\ue4ss\UE4SS-settings.ini"
 (Get-Content $ini) -replace '^(ConsoleEnabled|GuiConsoleEnabled|GuiConsoleVisible) = 1', '$1 = 0' -replace '^bUseUObjectArrayCache = false', 'bUseUObjectArrayCache = true' | Set-Content $ini -Encoding ascii
 
 $dst = New-Item -ItemType Directory -Force "$game\ue4ss\Mods\PacificTogether"
-Copy-Item "$mod\enabled.txt", "$mod\Scripts" $dst -Recurse
+Copy-Item "$mod\enabled.txt", "$mod\config.ini", "$mod\Scripts" $dst -Recurse
 Copy-Item "$Repo\LICENSE" $dst
 $ndst = New-Item -ItemType Directory -Force "$game\ue4ss\Mods\PacificTogetherNative"
 Copy-Item "$native\enabled.txt" $ndst

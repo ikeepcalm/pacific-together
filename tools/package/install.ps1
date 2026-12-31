@@ -5,6 +5,7 @@
 param(
     [string]$Join = "",
     [string]$GameDir = "",
+    [string]$BackupDir = "",
     [switch]$Uninstall,
     [switch]$Force,
     [switch]$Find
@@ -108,7 +109,15 @@ if ($installed -ne (Get-Content -LiteralPath (Join-Path $source $stamp) -Raw)) {
     # one backup per install of a new build, before the modded game ever runs
     $saved = Join-Path $env:LOCALAPPDATA "PenDriverPro\Saved"
     if (Test-Path $saved) {
-        $backup = Join-Path ([Environment]::GetFolderPath("MyDocuments")) ("PacificDrive-saves-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
+        if ([string]::IsNullOrWhiteSpace($BackupDir)) {
+            $resolvedBackupDir = [Environment]::GetFolderPath("MyDocuments")
+        } elseif ([IO.Path]::IsPathRooted($BackupDir)) {
+            $resolvedBackupDir = [IO.Path]::GetFullPath($BackupDir)
+        } else {
+            $resolvedBackupDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $BackupDir))
+        }
+        New-Item -ItemType Directory -Path $resolvedBackupDir -Force | Out-Null
+        $backup = Join-Path $resolvedBackupDir ("PacificDrive-saves-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
         Compress-Archive -Path $saved -DestinationPath $backup
         Write-Host "Saves backed up to $backup"
     }
@@ -124,13 +133,18 @@ if (!(Test-Path -LiteralPath $runtime)) {
 }
 New-Item -ItemType Directory -Force -Path $modDir | Out-Null
 # Cleanly replace Scripts/ so stale flat .lua files from older versions cannot shadow the organized subfolders,
-# while preserving user files (nickname.txt, player_id.txt) in Mods\PacificTogether\.
+# while preserving user files (config.ini, nickname.txt, player_id.txt) in Mods\PacificTogether\.
+$userConfig = Join-Path $modDir 'PacificTogether\config.ini'
+$savedConfigBytes = if (Test-Path -LiteralPath $userConfig -PathType Leaf) { [IO.File]::ReadAllBytes($userConfig) } else { $null }
 $oldScripts = Join-Path $modDir 'PacificTogether\Scripts'
 if (Test-Path -LiteralPath $oldScripts -PathType Container) {
     Remove-Item -LiteralPath $oldScripts -Recurse -Force
 }
 foreach ($mod in $modNames) {
     Copy-Item -LiteralPath (Join-Path $source "ue4ss\Mods\$mod") -Destination $modDir -Recurse -Force
+}
+if ($null -ne $savedConfigBytes) {
+    [IO.File]::WriteAllBytes($userConfig, $savedConfigBytes)
 }
 # The current native module ships separately, while early versions stored main.dll under the Lua mod.
 $legacyDll = Join-Path $modDir 'PacificTogether\dlls\main.dll'

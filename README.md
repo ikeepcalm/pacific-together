@@ -1,5 +1,7 @@
 # Pacific Together
 
+**Language:** **English** | [Русский](i18n/ru/README.md) | [简体中文](i18n/zh-CN/README.md)
+
 Pacific Together adds online co-op for 2–4 players to *Pacific Drive*. Share one station wagon, swap drivers, and take the host’s save from the garage into the Zone. You can start with the prologue or load an existing save.
 
 **Playtest build 0.9.8.5** · Windows · *Pacific Drive* 1.15.0 on Steam (build 21896301). Everyone in the lobby needs the same mod build.
@@ -42,14 +44,18 @@ The release also has a `-nexus.zip` without the launcher: install it with Vortex
 
 ## Controls
 
+Mod hotkeys can be rebound (up to 2 keys per action) in `PacificTogether.exe` → **Hotkeys** (stored in `ue4ss\Mods\PacificTogether\config.ini`, applied on game restart).
+
 | Key | Action |
 | --- | --- |
 | **E** on a car door | Get into or out of the corresponding seat |
 | **E** on a dashboard control | Use the ignition, shifter, lights, wipers, or radio |
-| **Mouse4 / Mouse5** | Ping a spot or outline an item, container, or station |
-| **H** near a teammate | Patch them up while looking at them |
-| **F9** | Open the rescue and session menu to resync, reset controls, or move to a teammate |
-| **End** or **F8** | Reset stuck guest controls |
+| **Mouse4 / Mouse5** | Ping a spot or outline an item, container, or station (configurable in installer) |
+| **H** near a teammate | Patch them up while looking at them (configurable in installer) |
+| **E** (hold) / **R** (hold) | Revive a downed teammate / give up while downed (configurable in installer) |
+| **J / K / L** | Gestures: Wave / Come here / Point (configurable in installer) |
+| **F9** | Open the rescue and session menu (configurable in installer) |
+| **F8 / End** | Reset stuck controls (configurable in installer) |
 | **Esc** as host | Pause for everyone |
 
 ## Known limitations
@@ -62,10 +68,10 @@ If you find a bug, include the mod version, which player saw it, and what you we
 
 ## Uninstall
 
-Close the game, then click **Uninstall** in `PacificTogether.exe` or run `install.cmd -Uninstall`. Your saves and other UE4SS mods stay in place. The installer backs up existing saves to `Documents\PacificDrive-saves-backup-<date>.zip` when you install a new build.
+Close the game, then click **Uninstall** in `PacificTogether.exe` or run `install.cmd -Uninstall`. Your saves and other UE4SS mods stay in place. The installer backs up existing saves to `Documents\PacificDrive-saves-backup-<date>.zip` by default (customizable in the **Settings** tab) when you install a new build.
 
 ## Credits and development
 
 By [ikeepcalm](https://github.com/ikeepcalm) and [Everelsu](https://github.com/Everelsu/pacific-together), whose fork is the basis of 0.9.8. Built on [RE-UE4SS](https://github.com/UE4SS-RE/RE-UE4SS). *Pacific Drive* is by Ironwood Studios. Pacific Together is an unofficial fan mod; `PacificTogether.pak` contains modified game assets.
 
-[License](LICENSE) · [Development](docs/DEVELOPING.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md)
+[License](LICENSE) · [Building](BUILDING.md) · [Development](docs/DEVELOPING.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md)

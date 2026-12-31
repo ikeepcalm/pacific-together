@@ -8,6 +8,8 @@ local common = require("common")
 local safety = require("safety")
 local net = require("net")
 local ov = require("overlay")
+local lang = require("lang")
+local T = lang.t
 local log = common.log
 
 local M = { REACH = 300, AIM_DEG = 25, SHARE = 0.4, COOLDOWN = 180 }
@@ -41,25 +43,25 @@ local function press()
     local target = valid(pc) and partnerInReach(pc)
     if not target then return end
     local left = readyAt - os.clock()
-    if left > 0 then ov.post(string.format("You can heal %s again in %d s", ov.nameOf(target), math.ceil(left)), "warn", "heal"); return end
+    if left > 0 then ov.post(T("heal.cooldown", ov.nameOf(target), math.ceil(left)), "warn", "heal"); return end
     local id = net.idOf(target)
     if id < 0 then return end -- its PlayerState has not arrived yet
     local hl = package.loaded.health
     if hl and hl.isDown and hl.isDown(id) then
-        ov.post("Hold [E] near " .. ov.nameOf(target) .. " to revive them!", "info", "heal")
+        ov.post(T("heal.revive_instead", common.keybindLabel("revive"), ov.nameOf(target)), "info", "heal")
         return
     end
     if not (hl and hl.needsHeal(id)) then return end
     readyAt = os.clock() + M.COOLDOWN
     net.sendTo(id, "g.heal.give", "")
-    ov.post("You patched up " .. ov.nameOf(target), "good", "heal")
+    ov.post(T("heal.patched_other", ov.nameOf(target)), "good", "heal")
     log("PT|heal given")
 end
-common.onKey("H", press)
+common.onKeybind("heal", press)
 if os.getenv("PT_SCENARIO") == "healhint" then net.on("g.heal.testpress", press) end -- the test bot's H
 
 -- the key hint (owner request 2026-11-12): only while the partner is in reach and in front of the camera AND our heal is ready
--- (the hint would otherwise tell a player to press H when it only answers "again in N s"). Mutation healhintalways: always shown.
+-- (the hint would otherwise tell a player to press the key when it only answers "again in N s"). Mutation healhintalways: always shown.
 local ALWAYS = os.getenv("PT_MUTATE") == "healhintalways"
 LoopInGameThreadWithDelay(150, function()
     local hl = package.loaded.health
@@ -70,7 +72,7 @@ LoopInGameThreadWithDelay(150, function()
         local target = valid(pc) and os.clock() >= readyAt and partnerInReach(pc)
         if target and hl and hl.isDown(net.idOf(target)) then return end
         if target and not (hl and hl.needsHeal(net.idOf(target))) then target=nil end
-        if ALWAYS or target then want = "[H] Patch up " .. (target and ov.nameOf(target) or ov.other()) end
+        if ALWAYS or target then want = T("heal.hint", common.keybindLabel("heal"), target and ov.nameOf(target) or ov.other()) end
     end
     ov.hint(want)
 end)
@@ -85,13 +87,13 @@ net.target("g.heal.give", function(_, _, giver)
         return
     end
     h:Adjust(m, add)
-    ov.post(ov.nameOf(giver) .. " patched you up", "good", "heal")
+    ov.post(T("heal.got_patched", ov.nameOf(giver)), "good", "heal")
     log("PT|heal got +%.0f now %.0f/%.0f", add, h.Current, h.Maximum)
 end)
 
 net.target("g.heal.full", function(_, _, id)
     readyAt = 0
-    ov.post(ov.nameOf(id) .. " is already at full health", "info", "heal")
+    ov.post(T("heal.full", ov.nameOf(id)), "info", "heal")
 end)
 
 -- ARC Doc. Native activation covers the local user; the host shares

@@ -1,5 +1,5 @@
 -- Co-op rescue menu (owner request 2026-10-30: a glitch or a softlock, such as Q01's antenna run restarting, needs a way out
--- without quitting). F9 opens it during a session, number keys pick:
+-- without quitting). F9 (configurable in the installer) opens it during a session, number keys pick:
 --   1 teleport to the partner (beside the car when they sit in it)
 --   2 resync: the host sends its progression and story again, the guest reports its done tasks again
 --   3 reset controls (the guest's car unstick; on the host the input flags and view target)
@@ -272,6 +272,67 @@ end
 
 local page, tasks, armed = nil, {}, nil -- nil | "main" | "tasks" | "session"; the host's open task rows; the task/guest number pressed once
 
+-- Localize game task/mission titles locally from the game's own FText so g.rescue.tasks stays 5 columns on the wire
+-- (100% compatible with vanilla 0.9.8.5 peers, and each player sees titles in their own game language).
+local function ftext(v)
+    if type(v) == "string" then return v end
+    if v == nil then return nil end
+    local ok, s = pcall(function() return v:ToString() end)
+    if ok and type(s) == "string" and s ~= "" and s ~= "None" then return s end
+    return nil
+end
+local function clean(s) return s and s:gsub("[\t\r\n]+", " ") or nil end
+local function taskTitle(t)
+    local ok, s = pcall(function() return ftext(t:K2_GetTitle()) end)
+    if not (ok and s) then ok, s = pcall(function() return ftext(t.TitleOverride) end) end
+    if not (ok and s) then ok, s = pcall(function() return ftext(t.Title) end) end
+    return ok and clean(s) or nil
+end
+local function missionTitle(ms)
+    local ok, s = pcall(function() return ftext(ms.Data.Title) end)
+    return ok and clean(s) or nil
+end
+local function resolveTaskTitles(obj, mis, idx)
+    local q = FindFirstOf("BP_QuestManager_C")
+    local a = valid(q) and q.ActiveObjectives
+    local n = tonumber(idx)
+    if a and n then
+        for i = 1, a:GetArrayNum() do
+            local s = a[i]
+            local ms = s.ActiveMissionState
+            if valid(s.Objective) and path(s.Objective) == obj and valid(ms) and valid(ms.Data) and path(ms.Data) == mis then
+                local t = ms.Tasks[n]
+                return valid(t) and taskTitle(t) or nil, missionTitle(ms)
+            end
+        end
+    end
+    if mis and mis:sub(1, 1) == "/" then
+        local data = StaticFindObject(mis)
+        if valid(data) then
+            local ok, mt = pcall(function() return clean(ftext(data.Title)) end)
+            return nil, ok and mt or nil
+        end
+    end
+    return nil, nil
+end
+local function rowName(name)
+    if name == "Wake the main story" then return T("rescue.wake_story") end
+    local s = name:match("^Start (.+)$")
+    if s then return T("rescue.start_quest", s) end
+    local n = name:match("^task (%d+)$")
+    if n then return T("rescue.task_n", n) end
+    return name
+end
+local function rowClass(cls)
+    if cls == "asleep after a DLC chapter" then return T("rescue.asleep_dlc") end
+    if cls == "next quest" then return T("rescue.next_quest") end
+    return cls
+end
+local function parseTaskRow(r)
+    if type(r) ~= "string" then return nil end
+    return r:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]*)")
+end
+
 local function sessionLines()
     local sess = package.loaded.session
     local st = sess and sess.status and sess.status() or { role = safety.guest() and "Guest" or "Host", closed = false, guests = {} }
@@ -317,7 +378,7 @@ local function show(note)
             L[#L + 1] = T("rescue.resync")
             L[#L + 1] = T("rescue.unstick")
             L[#L + 1] = T("rescue.tasks")
-            L[#L + 1] = T("rescue.perf", require("perf").label())
+            L[#L + 1] = T("rescue.perf", require("perf").labelText())
             L[#L + 1] = T("rescue.perf_check")
             local ga = package.loaded.car_sync
             if safety.guest() and type(ga) == "table" and ga.toggle then
@@ -330,13 +391,22 @@ local function show(note)
             L[#L + 1] = safety.guest() and T("rescue.session_guest") or T("rescue.session_host")
             L[#L + 1] = T("rescue.lang")
             L[#L + 1] = " "
-            L[#L + 1] = T("rescue.close")
+            L[#L + 1] = T("rescue.close", common.keybindLabel("rescue"))
         else
-            if #tasks == 0 then L[#L + 1] = T("rescue.no_tasks") end
+            if #tasks == 0 then
+                L[#L + 1] = safety.guest() and T("rescue.no_tasks") or T("rescue.no_tasks_host")
+            end
             for i, r in ipairs(tasks) do
                 if i > 9 then break end
-                local _, mis, _, name, cls = r:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]+)$")
-                L[#L + 1] = string.format("%d  %s  (%s, %s)", i, name or "?", cls or "?", mis and short(mis) or "?")
+                local obj, mis, idx, name, cls = parseTaskRow(r)
+                if cls == "asleep after a DLC chapter" or cls == "next quest" then
+                    L[#L + 1] = string.format("%d  %s  (%s, %s)", i, name and rowName(name) or "?", rowClass(cls), mis and short(mis) or "?")
+                else
+                    local title, mtitle = resolveTaskTitles(obj, mis, idx)
+                    local label = (title and title ~= "") and title or (name and rowName(name) or "?")
+                    local where = (mtitle and mtitle ~= "") and mtitle or (mis and short(mis) or "?")
+                    L[#L + 1] = string.format("%d  %s  (%s)", i, label, where)
+                end
             end
             L[#L + 1] = armed and T("rescue.task_confirm", armed) or T("rescue.task_hint")
         end
@@ -366,15 +436,17 @@ net.on("g.rescue.do", function(pc, data)
 end)
 
 local function doTask(i)
-    local obj, mis, idx, name = (tasks[i] or ""):match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)")
-    if not obj then return "No task " .. tostring(i) end
+    local obj, mis, idx, name = parseTaskRow(tasks[i])
+    if not obj then return T("rescue.no_task", tostring(i)) end
+    local title = resolveTaskTitles(obj, mis, idx)
     if safety.guest() then
         net.toHost("g.rescue.do", string.format("%s\t%s\t%s", obj, mis, idx))
     else
         complete(obj, mis, tonumber(idx))
         tasks = openTasks()
     end
-    return "Completed: " .. name
+    local label = (title and title ~= "") and title or (name and rowName(name) or "?")
+    return T("rescue.completed", label)
 end
 
 local ACTIONS = { teleport, resync, unstick, nil, function() return require("perf").toggle() end,
@@ -416,7 +488,7 @@ local function key(name, fn)
         if not t or os.clock() - t >= 0.4 then fn() end
     end)
 end
-key("F9", function() wanted[#wanted + 1] = "menu" end)
+for _, k in ipairs(common.keybinds("rescue")) do key(k, function() wanted[#wanted + 1] = "menu" end) end
 local NUM = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
 for i, k in ipairs(NUM) do key(k, function() if page then wanted[#wanted + 1] = i - 1 end end) end
 -- the test mod is another Lua state: its scenario drives the same actions through the console
@@ -432,10 +504,13 @@ local function run(w)
         local r
         if cmd == "menu" then run("menu"); r = page or "closed"
         elseif cmd == "tp" then r = teleport() elseif cmd == "sync" then r = resync() elseif cmd == "unstick" then r = unstick()
-        elseif cmd == "tasks" then askTasks(); r = "tasks asked"
+        elseif cmd == "tasks" then
+            askTasks()
+            if page then page, armed = "tasks", nil; show() end
+            r = "tasks asked"
         elseif cmd == "do" then
             local n = tonumber(arg)
-            if not n then for i, t in ipairs(tasks) do if select(4, t:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)")) == arg then n = i break end end end
+            if not n then for i, t in ipairs(tasks) do if select(4, parseTaskRow(t)) == arg then n = i break end end end
             r = n and doTask(n) or ("no task " .. arg)
         elseif cmd == "session" then
             page, armed = "session", nil; show(); r = "session"

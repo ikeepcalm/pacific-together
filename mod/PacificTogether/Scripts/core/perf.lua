@@ -8,10 +8,12 @@
 -- Off: the game's own Graphics settings are applied again (the Settings menu values), so nothing has to be restored by hand.
 local UEHelpers = require("UEHelpers")
 local common = require("common")
+local lang = require("lang")
+local T = lang.t
 local log = common.log
 
 local M = {}
-local DIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or "")
+local DIR = common.modDir or ""
 local FILE = DIR .. "performance.txt"
 
 local ON = {
@@ -143,6 +145,14 @@ function M.label()
     local m = manual()
     return m or ("auto (" .. (autoOn and "on" or "off") .. ")")
 end
+function M.labelText()
+    local l = M.label()
+    if l == "on" then return T("perf.on") end
+    if l == "off" then return T("perf.off") end
+    if l == "auto (on)" then return T("perf.auto_on") end
+    if l == "auto (off)" then return T("perf.auto_off") end
+    return l
+end
 -- F9 item 5 cycles automatic -> on -> off -> automatic
 function M.toggle()
     local before, m = enabled(), manual()
@@ -156,7 +166,7 @@ function M.toggle()
     autoOn = false
     if enabled() ~= before then apply(enabled()) end
     log("PT|perf mode %s", M.label())
-    return "Performance mode: " .. M.label()
+    return T("perf.mode", M.labelText())
 end
 
 -- Performance check (F9 item 6; owner request 2026-11-01: a friend's RTX 3050 laptop ran 30 FPS on low): 5 s of frames as set,
@@ -170,7 +180,7 @@ local function realNow()
 end
 local function report(fps1, fps2, sp)
     local ksl, gus = UEHelpers.GetKismetSystemLibrary(), FindFirstOf("DrivingGameUserSettings")
-    local s = {}
+    local s, shown = {}, {}
     pcall(function()
         local r = gus:GetScreenResolution()
         s[#s + 1] = string.format("%dx%d at %.0f%%", r.X, r.Y, sp)
@@ -178,18 +188,23 @@ local function report(fps1, fps2, sp)
         s[#s + 1] = "cap " .. tostring(gus.MaxFPS) .. (gus:IsVSyncEnabled() and " vsync" or "")
         s[#s + 1] = "quality " .. tostring(gus:GetOverallScalabilityLevel())
         s[#s + 1] = string.format("mirrors %.2f/%d", gus.MirrorResolutionScale, gus.MirrorDrawDistance)
+        shown[#shown + 1] = string.format("%dx%d, %s %.0f%%", r.X, r.Y, T("perf.render_scale"), sp)
+        shown[#shown + 1] = "DLSS " .. tostring(gus.DLSSMode)
+        shown[#shown + 1] = T("perf.cap") .. tostring(gus.MaxFPS) .. (gus:IsVSyncEnabled() and T("perf.vsync") or "")
+        shown[#shown + 1] = T("perf.quality") .. tostring(gus:GetOverallScalabilityLevel())
+        shown[#shown + 1] = T("perf.mirrors", gus.MirrorResolutionScale, gus.MirrorDrawDistance)
     end)
     local gpu = fps2 > fps1 * 1.25
     local verdict = gpu and "GPU-limited: DLSS or a lower render scale will help" or "CPU-limited: resolution will not help"
-    local text = string.format("Performance check: %.0f FPS, %.0f at half resolution. %s. %s", fps1, fps2, verdict, table.concat(s, ", "))
-    log("PT|perf check %s", text)
-    return text
+    log("PT|perf check %s", string.format("Performance check: %.0f FPS, %.0f at half resolution. %s. %s", fps1, fps2, verdict, table.concat(s, ", ")))
+    local verdictShown = gpu and T("perf.gpu_limited") or T("perf.cpu_limited")
+    return T("perf.check_report", fps1, fps2, verdictShown, table.concat(shown, ", "))
 end
 function M.check(done)
-    if check then return "Performance check already running" end
+    if check then return T("perf.check_running") end
     check = { phase = 1, frames = 0, t0 = realNow(), done = done }
     log("PT|perf check started")
-    return "Performance check: 10 s, keep playing as usual"
+    return T("perf.check_started")
 end
 -- Automatic mode: 3 windows in a row under LOW FPS (not within 6 windows of a map load) switch performance mode on. Two settled
 -- windows later the FPS must be GAIN times the FPS before; if not, it did not help (CPU or game thread limits, not what it
@@ -209,7 +224,7 @@ local function autoTick(fps)
             base, low, trial, acc, autoOn = fps, 0, 0, 0, true
             apply(true)
             log("PT|perf auto on (%.1f FPS)", fps)
-            pcall(function() require("overlay").post(string.format("Performance mode switched on automatically (%.0f FPS)", fps), "info", "perfauto") end)
+            pcall(function() require("overlay").post(T("perf.auto_enabled", fps), "info", "perfauto") end)
         end
         return
     end
