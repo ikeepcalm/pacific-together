@@ -210,6 +210,12 @@ local hintText, introVote
 function M.introVote(t) introVote=t end
 function M.hint(t) hintText = t end -- a short key hint under the crosshair, "[H] Patch up Rex"; nil hides it
 
+local function loc(key, fallback)
+    local ok, lang = pcall(require, "lang")
+    if ok and lang and lang.t then return lang.t(key) end
+    return fallback
+end
+
 local function render()
     local now = os.clock()
     local vv = introVote and 3 or 1
@@ -247,8 +253,8 @@ local function render()
     if ui.cache.pv ~= pv then
         ui.cache.pv = pv
         ui.banner:SetVisibility(pv)
-        if pv == 3 then ui.banner:SetText(FText("Paused by host")) end
     end
+    if pv == 3 then set(ui.banner, "banner", loc("overlay.paused", "Paused by host")) end
     for i = #feed, 1, -1 do if now - feed[i].t0 > LIFE then table.remove(feed, i) end end
     for i, t in ipairs(ui.lines) do
         local l = feed[math.max(1, #feed - LINES + 1) + i - 1] -- newest at the bottom, the last LINES shown
@@ -289,12 +295,15 @@ end
 -- Mutation loudfeed: everything shows.
 local KEEP = { "to load", "did not load", "death crate", "Backpack", "were lost", "resynced", "Controls reset", "Host is ", "patched",
     "heal", "full health", "Performance check" }
+local KEEP_KEYS = { heal = true, perfcheck = true }
 local LOUD = os.getenv("PT_MUTATE") == "loudfeed"
 function M.post(fmt, kind, key, n)
     if not safety.active() then return end
     if not LOUD then
-        local keep = false
-        for _, k in ipairs(KEEP) do if fmt:find(k, 1, true) then keep = true break end end
+        local keep = key ~= nil and KEEP_KEYS[key] == true
+        if not keep then
+            for _, k in ipairs(KEEP) do if fmt:find(k, 1, true) then keep = true break end end
+        end
         if not keep then log("PT|feed (quiet) %s", os.getenv("PT_MUTATE") == "nofeedfmt" and fmt or label({ fmt = fmt, n = n or 1 })); return end
     end
     push(fmt, kind, key, n)
@@ -361,10 +370,6 @@ local function arc(show)
     set(ui.arc, "arc", str)
     local v = str == "" and 1 or 3
     if ui.cache.av ~= v then ui.cache.av = v; ui.arc:SetVisibility(v) end
-end
-local function isRu()
-    local ok, lang = pcall(require, "lang")
-    return ok and lang and lang.current and lang.current() == "ru"
 end
 local function status()
     local mode = common.netMode()
@@ -459,7 +464,7 @@ local function updateCancelUI()
     pcall(function() escPressed = pc:WasInputKeyJustPressed({ KeyName = FName("Escape") }) == true end)
     if escPressed then
         destroyCancelUI()
-        if s and s.cancelConnect then s.cancelConnect(isRu() and "Подключение отменено" or "Connection cancelled") end
+        if s and s.cancelConnect then s.cancelConnect(loc("overlay.cancelled", "Connection cancelled")) end
         return
     end
     if not cancelUI or not valid(cancelUI.w) or not cancelUI.w:IsInViewport() then
@@ -480,7 +485,7 @@ local function updateCancelUI()
         row:AddChildToHorizontalBox(info):SetVerticalAlignment(2)
         local btn = StaticConstructObject(StaticFindObject("/Script/UMG.Button"), tree, FName("PTCancelBtn"))
         local btnTxt = text(tree, "PTCancelBtnTxt", 14, "warn", "small", 200, 1)
-        btnTxt:SetText(FText(isRu() and "[ESC]  ОТМЕНИТЬ" or "[ESC]  CANCEL"))
+        btnTxt:SetText(FText(loc("overlay.cancel_btn", "[ESC]  CANCEL")))
         btn:SetContent(btnTxt)
         btn:SetBackgroundColor({ R = 0.14, G = 0.06, B = 0.02, A = 0.95 })
         local bSlot = row:AddChildToHorizontalBox(btn)
@@ -503,16 +508,15 @@ local function updateCancelUI()
     pcall(function() clicked = valid(cancelUI.btn) and cancelUI.btn:IsPressed() == true end)
     if clicked then
         destroyCancelUI()
-        if s and s.cancelConnect then s.cancelConnect(isRu() and "Подключение отменено" or "Connection cancelled") end
+        if s and s.cancelConnect then s.cancelConnect(loc("overlay.cancelled", "Connection cancelled")) end
         return
     end
-    local ru = isRu()
     local msg
     if cs and cs.active then
-        local verb = cs.retrying and (ru and "Переподключение к хосту" or "Reconnecting to host") or (ru and "Подключение к хосту" or "Connecting to host")
-        msg = string.format("%s...  %d / %d %s", verb, math.floor(cs.elapsed), math.floor(cs.max), ru and "с" or "s")
+        local verb = cs.retrying and loc("overlay.reconnecting", "Reconnecting to host") or loc("overlay.connecting", "Connecting to host")
+        msg = string.format("%s...  %d / %d %s", verb, math.floor(cs.elapsed), math.floor(cs.max), loc("overlay.sec", "s"))
     else
-        msg = ru and "Ожидание загрузки хоста..." or "Waiting for host to load..."
+        msg = loc("overlay.waiting_host", "Waiting for host to load...")
     end
     if cancelUI.lastStr ~= msg then
         cancelUI.lastStr = msg

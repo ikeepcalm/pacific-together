@@ -5,19 +5,93 @@ local M = {
     PROTOCOL_VERSION = 14, -- 14: prologue, story and progression snapshots, live garage upgrades, anomaly events; 13: loose item motion, wreck trunk lids, anchor claims and remote aim; 12: StorageSync v2.1 (g.stor.*), unified PT_Coop_P.pak (Rogue 68-bone skin, doors, menus), T2 shredder throw sync (g.st.shredthrow/rate), timeline hand pose/spin/shot; 11: native seat requests, acknowledgements and dashboard states; 10: g.anomvis root rotation (pitch,yaw,roll before the parts), g.anom3.bounce smart flag; 9: g.car.placed (guest exit spot), route/routeend (guest route map), radio pos; 8: 3-4 players (net.share: "<PlayerId>|" on per-player state, targeted heal, g.car.full); 7: map icons (g.map.icons), currencies (g.st.cur), map north; 6: loot drop adoption ("K"), keypad and anchor-take messages; 5: msg.cpp chunks are confirmed ("PT1A|"); a 4 peer never confirms and a 5 sender would stall
 }
 
+local MOD_DIR = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
+M.modDir = MOD_DIR
+local function stripBom(s) return s and s:gsub("^\239\187\191", "") or nil end
+M.stripBom = stripBom
+
+-- Mod settings the installer writes to config.ini next to the Scripts folder (missing file or bad line: defaults).
+local KEY_BINDS = {
+    rescue = "F9",
+    unstick = "F8,End",
+    ping = "ThumbMouseButton,ThumbMouseButton2",
+    heal = "H",
+    revive = "E",
+    giveup = "R",
+    gesture_wave = "J",
+    gesture_come = "K",
+    gesture_point = "L",
+}
+local MAX_BINDS = 2
+local function parseKeys(raw)
+    if type(raw) ~= "string" then return nil end
+    local out, seen = {}, {}
+    for tok in raw:gmatch("[^,]+") do
+        local k = tok:match("^%s*([%w_]+)%s*$")
+        if k and not seen[k] then
+            seen[k] = true
+            out[#out + 1] = k
+            if #out >= MAX_BINDS then break end
+        end
+    end
+    return #out > 0 and out or nil
+end
+local keyBinds, configLang = {}, nil
+do
+    local f = io.open(MOD_DIR .. "config.ini", "r")
+    if f then
+        local first, section = true, ""
+        for line in f:lines() do
+            if first then line, first = stripBom(line), false end
+            local trimmed = line:match("^%s*(.-)%s*$")
+            if trimmed ~= "" and not trimmed:match("^[#;]") then
+                local sec = trimmed:match("^%[([^%]]+)%]$")
+                if sec then
+                    section = sec:match("^%s*(.-)%s*$"):lower()
+                else
+                    local k, v = trimmed:match("^([%w_]+)%s*=%s*(.-)%s*$")
+                    if k and v and v ~= "" then
+                        k = k:lower()
+                        if (section == "" or section == "general") and k == "language" then
+                            configLang = v
+                        elseif (section == "" or section == "keybinds") and KEY_BINDS[k] then
+                            local parsed = parseKeys(v)
+                            if parsed then keyBinds[k] = parsed end
+                        end
+                    end
+                end
+            end
+        end
+        f:close()
+    end
+end
+function M.configLanguage() return configLang end
+function M.keybinds(name)
+    local list = keyBinds[name] or parseKeys(KEY_BINDS[name]) or {}
+    local copy = {}
+    for i = 1, #list do copy[i] = list[i] end
+    return copy
+end
+function M.keybind(name) return M.keybinds(name)[1] end
+function M.keybindLabel(name) return table.concat(M.keybinds(name), " / ") end
+function M.onKeybind(name, fn)
+    for _, k in ipairs(M.keybinds(name)) do
+        M.onKey(k, fn)
+    end
+end
+
 -- Each run also keeps its own copy of our lines (run-01.log .. run-10.log in the mod folder, runs.txt = the last one used): UE4SS.log
 -- starts empty at every launch, and a guest who restarted during the friend session 2026-11-01 sent only its last life. The launcher's
 -- "Copy logs" takes them all.
 local runLog
 do
-    local dir = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
-    local f = io.open(dir .. "runs.txt", "r")
+    local f = io.open(MOD_DIR .. "runs.txt", "r")
     local n = f and tonumber(f:read("*l")) or 0
     if f then f:close() end
     n = n % 10 + 1
-    f = io.open(dir .. "runs.txt", "w")
+    f = io.open(MOD_DIR .. "runs.txt", "w")
     if f then f:write(n); f:close() end
-    runLog = io.open(string.format("%srun-%02d.log", dir, n), "w")
+    runLog = io.open(string.format("%srun-%02d.log", MOD_DIR, n), "w")
     -- flushed per line: Windows' C runtime has no line buffering, and a crash or a killed game lost the whole buffer (empty files)
     if runLog then runLog:write(os.date("PT run started %Y-%m-%d %H:%M:%S\n")); runLog:flush() end
 end

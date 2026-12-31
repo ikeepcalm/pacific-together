@@ -2,7 +2,7 @@
 --   joining      before the guest is placed its screen says "Joining host..", "Loading.." or "Waiting for host.."; gone once it can move
 --   pause menu   Esc on the guest (the controller's PauseMenu input event, as pausemenu.lua does) opens the game's pause menu; the
 --                host's world is not paused and keeps ticking; the menu closes again through its own action
---   F8 path      the console command "ptunstick" runs the same request as F8/End: the overlay says "Controls reset"
+--   F8 path      the console command "ptunstick" runs the same request as F8: the overlay says "Controls reset"
 --   seat         seated by a real door press: a camera fade ran; after the exit a second fade ran (no seat hint since 2026-11-04)
 -- Run: tools/run-test.ps1 -Scenario guestui -Fixture garage -Headless      Mutation noguestui: guestui.lua does nothing: the checks FAIL.
 return function(T)

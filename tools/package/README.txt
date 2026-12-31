@@ -26,8 +26,9 @@ Install / Update
 1. Close Pacific Drive. Extract PacificTogether-<version>.zip to a folder (right-click, Extract All) and open
    PacificTogether.exe inside it. Check the game folder it found. (If downloading the Nexus/Vortex archive without
    PacificTogether.exe, follow README-NEXUS.txt inside it.)
-2. Click Install. The installer automatically backs up your saves on first install of a new build, cleanly replaces
+2. Click Install. The installer automatically backs up your saves to Documents\ (customizable in the Settings tab) on first install of a new build, cleanly replaces
    old script layouts, installs the single unified PacificTogether.pak into ~mods, and removes the mod's older .pak files.
+   You can switch installer/mod language (English / Russian / Simplified Chinese) and customize all mod hotkeys in the Hotkeys tab.
    Windows may warn about an unknown publisher: More info, Run anyway.
 3. Launch Pacific Drive through Steam and open Multiplayer below Play.
 
@@ -44,9 +45,10 @@ Controls
 - H while looking at your friend up close: patch them up (40% health, once every 3 minutes each).
 - F9 menu, item 5: performance mode on/off (for a CPU-limited PC: the car mirror and rain cameras redraw 10 times a second instead of every frame, shorter view and shadow distance, thinner foliage, no volumetric fog; the resolution stays; remembered).
 - F9 menu, item 6: performance check (10 s): FPS as set and at half resolution, so you know whether the GPU or the CPU limits; the result is on screen and in the log.
-- Mouse4 / Mouse5 (side buttons): ping a spot for your friend.
-- F9: rescue menu (teleport to your friend, resync, unstick controls, complete a stuck story task).
-- End or F8: unstick the guest's controls. Host Esc pauses both games.
+- Mouse4 / Mouse5 (side buttons): ping a spot for your friend (configurable in installer).
+- J / K / L: gestures (wave / come here / point; configurable in installer).
+- F9: rescue menu (teleport to your friend, resync, unstick controls, complete a stuck story task; configurable in installer).
+- F8 / End: unstick controls (configurable in installer; all mod hotkeys support up to 2 bindings). Host Esc pauses both games.
 
 Known issues
 - The Chrono Dilator is off in co-op.

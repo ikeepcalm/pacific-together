@@ -670,8 +670,8 @@ LoopInGameThreadWithDelay(50, function()
     if not ok then log("PT|error ping %s", tostring(err)) end
 end)
 
--- Extra side mouse buttons (Mouse4 / Mouse5)
-local KEYS = { "ThumbMouseButton", "ThumbMouseButton2" }
+-- Ping key(s) (Mouse4 / Mouse5 by default, configurable in the installer via config.ini)
+local KEYS = common.keybinds("ping")
 for _, k in ipairs(KEYS) do
     common.onKey(k, function() wanted = true end)
 end

@@ -38,7 +38,8 @@ end
 local M = { off = false }
 function M.toggle()
     M.off = not M.off
-    return "CarSync v3 guest-sim: " .. (M.off and "off (host simulates)" or "on (dual-physics C++)")
+    local lang = require("lang")
+    return lang.t(M.off and "carsync.toggle_off" or "carsync.toggle_on")
 end
 
 local function v3Active()

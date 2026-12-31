@@ -37,7 +37,7 @@ audio streaming.
 
 - Either player can drive: open a front door with **E** and get in on that side. Open the door from the seat to get out. From the seat, look at the ignition key, the shifter or the radio and press **E** to start/stop the engine, switch P/D or turn the radio on/off; the radio's panel works as the driver's does.
 - New game: **E** skips the opening for both players.
-- **Mouse4 / Mouse5** (side buttons) ping; **End** or **F8** resets stuck guest controls.
+- **Mouse4 / Mouse5** (side buttons) ping; **J / K / L** gestures; **F8 / End** resets stuck controls (all mod hotkeys support up to 2 bindings in `PacificTogether.exe` -> **Hotkeys**).
 - **F9** opens the rescue menu when something breaks: **1** teleport to the other player, **2** resync with the host,
   **3** reset controls, **4** story tasks (press a stuck task's number twice to complete it for both; when a quest is done but
   the next one never starts, the list offers to start it). **0** goes back, **F9** closes.
@@ -58,6 +58,6 @@ settings, performance check results and a system summary (`list.txt` in the zip 
 
 ## Backups and uninstall
 
-The first install of each build saves a backup at `Documents\PacificDrive-saves-backup-<date>.zip`.
+The first install of each build saves a backup at `Documents\PacificDrive-saves-backup-<date>.zip` by default (you can choose a custom folder in the installer's **Settings** tab).
 To restore, close the game and extract it over `%LOCALAPPDATA%\PenDriverPro\`.
 Uninstall removes the mod's two folders and `PacificTogether.pak`; saves, UE4SS and other mods stay.

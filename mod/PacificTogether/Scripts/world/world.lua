@@ -236,7 +236,7 @@ function M.toggleWeather()
         if tod then pcall(tod["Set Current Time Of Day"], tod, 0.45) end -- 0 midnight, 0.3 dawn, 0.68 sunset (the guest follows)
     end
     log("PT|world co-op weather %s (F9)", M.coopWeather and "on" or "off")
-    return "Co-op weather: " .. (M.coopWeather and "on (darker, storms, long nights)" or "off (the game's own weather, midday)")
+    return require("lang").t(M.coopWeather and "world.weather_on" or "world.weather_off")
 end
 
 -- An acid thrower's glob lands within a second or two: replicate it as it begins play, not at the next 1 s sweep (the guest saw the

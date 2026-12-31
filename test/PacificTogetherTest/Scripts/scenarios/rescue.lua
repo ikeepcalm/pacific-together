@@ -74,8 +74,33 @@ return function(T)
         { check = "guest_told_go", timeout = 300, cond = function() return g("t.go") ~= nil end },
         { run = function() T.console("ptrescue tp") end },
         { wait = 3 },
+        { run = function() T.console("ptrescue menu") end },
+        { wait = 1 },
         { run = function() T.console("ptrescue tasks") end },
         { wait = 3 }, -- the host's task list comes back
+        { check = "guest_task_title_shown", timeout = 15, cond = function()
+            local panel
+            for _, t in ipairs(FindAllOf("TextBlock") or {}) do
+                if t:IsValid() and t:GetFName():ToString() == "PTPanel" then panel = t:GetText():ToString() end
+            end
+            if not panel then return false end
+            local q = T.first("BP_QuestManager_C")
+            local a = q and q.ActiveObjectives
+            for i = 1, a and a:GetArrayNum() or 0 do
+                local ms = a[i].ActiveMissionState
+                if ms:IsValid() and ms.Data:GetFName():ToString() == "QD_Q01_Mission_C" then
+                    for j = 1, ms.Tasks:GetArrayNum() do
+                        local t = ms.Tasks[j]
+                        if t.UniqueName:ToString() == "GrabbedAnchor" then
+                            local ok, title = pcall(function() return t:K2_GetTitle():ToString() end)
+                            return ok and type(title) == "string" and title ~= "" and title ~= "None"
+                                and panel:find(title, 1, true) ~= nil and panel:find("GrabbedAnchor", 1, true) == nil
+                        end
+                    end
+                end
+            end
+            return false
+        end },
         { run = function() T.console("ptrescue do GrabbedAnchor") end },
         { check = "guest_task_mirrored", timeout = 30, cond = function() return grabbed() == true end },
         { check = "guest_done", timeout = 120, cond = function() return g("t.done") ~= nil end },

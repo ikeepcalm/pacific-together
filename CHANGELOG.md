@@ -1,9 +1,18 @@
 # Changelog
 
+**Language:** **English** | [Русский](i18n/ru/CHANGELOG.md) | [简体中文](i18n/zh-CN/CHANGELOG.md)
+
 What changed in Pacific Together, in plain words. Newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Builds before 1.0 are previews for the developers and friends.
 
 ## [Unreleased]
+
+### Added
+- **Multi-language localization (extensible; `ui/lang.lua`, `Scripts/i18n/`, `app/Loc.cs`, `app/i18n/`):** All mod locale tables live under `Scripts/i18n/` (`en.lua`, `ru.lua`, `zh-CN.lua`) loaded by `ui/lang.lua`, and the ARDA installer uses the same structure (`app/Loc.cs` + `app/i18n/{en,ru,zh-CN}.cs`) including translated deployment console output and a custom dark language menu. Covers the in-game Multiplayer menu, F9 rescue/session menu, overlay cancel bar, and gameplay hints (`heal`, `health`, `gestures`, `perf`, `car_sync`, `world`).
+- **Installer Settings tab & custom backup folder:** Added a **Settings** tab in `PacificTogether.exe` and `-BackupDir` in `install.ps1` so players can pick a custom save backup folder (defaults to `Documents`).
+- **Configurable dual keybinds (`config.ini`, ARDA installer Hotkeys tab):** All 9 mod keybinds (`rescue`, `unstick` default `F8,End`, `ping` default `ThumbMouseButton,ThumbMouseButton2`, `heal`, `revive`, `giveup`, `gesture_wave`, `gesture_come`, `gesture_point`) support up to 2 keys (Primary + optional Secondary) via interactive click-to-rebind keycaps with duplicate checking and automatic Win32 global hotkey conflict detection. Ships a default `mod/PacificTogether/config.ini` that `install.ps1` preserves during repairs/upgrades.
+- **Localized story task titles:** Story task rows resolve the game's localized `FText` titles locally while keeping the 5-column `g.rescue.tasks` wire format compatible with vanilla 0.9.8.5.
+- **Build tools & i18n docs:** `build-mod-fast.ps1` auto-discovers `ninja.exe` and worktree main builds, and localized documentation lives under `i18n/ru/` and `i18n/zh-CN/`.
 
 ## [0.9.8.5] - 2026-12-30 (preview)
 
